@@ -21,6 +21,23 @@
 
 ---
 
+## 界面预览
+
+<table>
+  <tr>
+    <td align="center"><a href="screenshots/01-overview.png"><img src="screenshots/01-overview.png" width="560" alt="共享总览与扫码连接"></a><br><b>共享总览</b>：运行状态、示例地址与二维码</td>
+    <td align="center"><a href="screenshots/02-share.png"><img src="screenshots/02-share.png" width="560" alt="多文件夹共享配置"></a><br><b>共享内容</b>：多文件夹独立配置与启停</td>
+  </tr>
+  <tr>
+    <td align="center"><a href="screenshots/03-connect.png"><img src="screenshots/03-connect.png" width="560" alt="连接与分享"></a><br><b>连接与分享</b>：全部协议地址与一键复制</td>
+    <td align="center"><a href="screenshots/04-access.png"><img src="screenshots/04-access.png" width="560" alt="权限与安全"></a><br><b>权限与安全</b>：按文件夹设置权限与访问密码</td>
+  </tr>
+</table>
+
+> 以上为 macOS 纯色扁平风格的左右结构界面：左侧目录导航，右侧对应内容，卡片等高对齐。图片展示的是在线静态版的示例界面，桌面版布局一致。
+
+---
+
 ## 功能介绍
 
 ### 1. 多文件夹，各自独立配置（v2）
