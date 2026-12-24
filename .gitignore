@@ -1,0 +1,19 @@
+# Build outputs
+__pycache__/
+*.py[cod]
+*.pyc
+build/
+_lab/
+*.log
+
+# Local runtime data
+data/
+ui_data/
+pack_data/
+.env
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
