@@ -1,11 +1,11 @@
 # CopyParty 面板
 
-[![在线静态版](https://img.shields.io/badge/GitHub%20Pages-在线静态版-0071e3?style=flat-square)](https://bubu-LZY.github.io/CopyPartyPanel/)
+[![在线静态版](https://img.shields.io/badge/GitHub%20Pages-在线静态版-0071e3?style=flat-square)](https://bubu-lzy.github.io/CopyPartyPanel/)
 [![Windows 安装程序](https://img.shields.io/badge/Windows-安装程序-34c759?style=flat-square)](https://github.com/bubu-LZY/CopyPartyPanel/releases)
 [![版本](https://img.shields.io/badge/version-1.0.0-6e6e73?style=flat-square)](https://github.com/bubu-LZY/CopyPartyPanel/releases)
 [![内核](https://img.shields.io/badge/copyparty-v1.20.29-6e6e73?style=flat-square)](https://github.com/9001/copyparty/releases/tag/v1.20.29)
 
-> **在线体验**：[https://bubu-LZY.github.io/CopyPartyPanel/](https://bubu-LZY.github.io/CopyPartyPanel/)
+> **在线体验**：[https://bubu-lzy.github.io/CopyPartyPanel/](https://bubu-lzy.github.io/CopyPartyPanel/)
 >
 > **下载 Windows 安装包**：[Releases 页面](https://github.com/bubu-LZY/CopyPartyPanel/releases) · `CopyPartyPanel-Setup-1.0.0.exe`
 
@@ -17,7 +17,7 @@
 
 管理面板只监听本机 `127.0.0.1`（39230–39240 自动选空闲端口），带随机 `X-Panel-Token` 鉴权，不向任何外部服务器上传你的文件或配置。
 
-本项目同时提供 **[GitHub Pages 在线静态版](https://bubu-LZY.github.io/CopyPartyPanel/)**——它是本程序管理界面的浏览器版本，用于在线预览交互与配置思路。在线版**不访问本地磁盘、不连接后端、不发起任何网络请求**，所有配置、示例链接、二维码与日志**仅保存在当前浏览器内存中**，刷新或关闭页面即清空。
+本项目同时提供 **[GitHub Pages 在线静态版](https://bubu-lzy.github.io/CopyPartyPanel/)**——它是本程序管理界面的浏览器版本，用于在线预览交互与配置思路。在线版**不访问本地磁盘、不连接后端、不发起任何网络请求**，所有配置、示例链接、二维码与日志**仅保存在当前浏览器内存中**，刷新或关闭页面即清空。
 
 ---
 
@@ -111,7 +111,7 @@
 
 ## 在线静态版
 
-**[打开 GitHub Pages 在线静态版](https://bubu-LZY.github.io/CopyPartyPanel/)**
+**[打开 GitHub Pages 在线静态版](https://bubu-lzy.github.io/CopyPartyPanel/)**
 
 在线静态版位于本仓库 `docs/`，由 GitHub Pages 直接托管，是桌面管理界面的浏览器模拟版本：
 
