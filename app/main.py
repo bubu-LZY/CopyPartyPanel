@@ -350,6 +350,13 @@ def main(argv: list[str] | None = None) -> int:
                 except Exception:
                     LOG.exception("mcp server stop failed")
             try:
+                # 关闭由本程序打开的管理面板窗口（--app 浏览器窗口），普通浏览器标签不受影响
+                from app.winutil import close_dashboard
+
+                close_dashboard()
+            except Exception:
+                LOG.exception("close dashboard window failed")
+            try:
                 backend.shutdown()
             except Exception:
                 LOG.exception("backend shutdown failed")

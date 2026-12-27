@@ -719,12 +719,22 @@
     if (txt) txt.textContent = '无法连接面板';
     if (failCount >= 2) {
       addAlert('error', '与管理面板服务的连接中断', '请确认右下角托盘的 CopyParty 面板 仍在运行；若面板已退出，可从开始菜单重新打开。', 'panel-lost');
+      if (!exited) {
+        const layer = $('#exitLayer');
+        if (layer) layer.hidden = false;
+        const btn = $('#btnExitReload');
+        if (btn) btn.hidden = false;
+      }
     }
   }
 
   function onPanelConnected() {
     if (failCount > 0) removeAlert('panel-lost');
     failCount = 0;
+    if (!exited) {
+      const layer = $('#exitLayer');
+      if (layer && !layer.hidden) layer.hidden = true;
+    }
   }
 
   // ---------------------------------------------------------------- 渲染：顶栏
@@ -2043,6 +2053,8 @@
     exited = true;
     const layer = $('#exitLayer');
     if (layer) layer.hidden = false;
+    const reloadBtn = $('#btnExitReload');
+    if (reloadBtn) reloadBtn.hidden = false;
     removeAlert('last-error');
   }
 
@@ -2962,6 +2974,8 @@
     $('#btnOpenData').addEventListener('click', function () { openTarget('data'); });
     $('#btnAboutUpstream').addEventListener('click', function () { openTarget('upstream'); });
     $('#btnQuitPanel').addEventListener('click', quitPanel);
+    const exitReload = $('#btnExitReload');
+    if (exitReload) exitReload.addEventListener('click', function () { location.reload(); });
     const sideUpstream = $('#btnOpenUpstream');
     if (sideUpstream) sideUpstream.addEventListener('click', function () { openTarget('upstream'); });
 

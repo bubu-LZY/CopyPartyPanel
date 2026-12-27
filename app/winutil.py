@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import uuid
 import webbrowser
 from pathlib import Path
@@ -346,18 +347,79 @@ def find_app_browser() -> str | None:
     return None
 
 
+# 面板窗口（Edge/Chrome --app 模式）的进程句柄与临时浏览器配置目录；
+# 面板退出时由 close_dashboard() 结束这个浏览器实例，用户的日常浏览器不受影响。
+_APP_WINDOW: tuple[subprocess.Popen | None, str] = (None, "")
+_APP_WINDOW_LOCK = threading.Lock()
+
+
+def _new_app_profile() -> str:
+    """Create an ephemeral browser profile dir for the panel window and sweep stale ones."""
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP") or tempfile.gettempdir()
+    root = os.path.join(base, "CopyPartyPanel", "ui")
+    try:
+        os.makedirs(root, exist_ok=True)
+        for name in os.listdir(root):
+            if name.startswith("run-"):
+                # 上次异常退出残留的配置目录：仍被占用的会删除失败并被忽略
+                shutil.rmtree(os.path.join(root, name), ignore_errors=True)
+        return tempfile.mkdtemp(prefix="run-", dir=root)
+    except Exception:
+        LOG.debug("failed to create UI browser profile under %s", root, exc_info=True)
+        try:
+            return tempfile.mkdtemp(prefix="cpp-ui-")
+        except Exception:
+            return ""
+
+
+def _app_window_args(browser: str, panel_url: str, profile: str) -> list[str]:
+    args = [
+        browser,
+        f"--app={panel_url}",
+        "--window-size=1360,940",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-background-mode",
+    ]
+    if profile:
+        args.append(f"--user-data-dir={profile}")
+    return args
+
+
 def open_dashboard(panel_url: str) -> bool:
-    """Open the management UI, preferring a chromeless Edge/Chrome app window."""
+    """Open the management UI, preferring a chromeless Edge/Chrome app window.
+
+    The window runs in its own throw-away browser profile so it is an independent
+    browser instance; its process handle is remembered so ``close_dashboard()`` can
+    close exactly this window when the panel exits.
+    """
+    global _APP_WINDOW
     browser = find_app_browser()
     if browser:
         try:
-            subprocess.Popen(
-                [browser, f"--app={panel_url}", "--window-size=1360,940"],
+            with _APP_WINDOW_LOCK:
+                prev_proc, prev_profile = _APP_WINDOW
+            if prev_proc is not None and prev_proc.poll() is None:
+                # 已有面板窗口：用同一 profile 再启动一次只会把它带到前台，保留原句柄
+                subprocess.Popen(
+                    _app_window_args(browser, panel_url, prev_profile),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=DETACHED_PROCESS if IS_WINDOWS else 0,
+                )
+                return True
+            profile = _new_app_profile()
+            proc = subprocess.Popen(
+                _app_window_args(browser, panel_url, profile),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 creationflags=DETACHED_PROCESS if IS_WINDOWS else 0,
             )
+            with _APP_WINDOW_LOCK:
+                _APP_WINDOW = (proc, profile)
+            LOG.info("panel window opened: pid=%s profile=%s", proc.pid, profile)
             return True
         except Exception:
             LOG.exception("failed to launch app-mode browser")
@@ -366,6 +428,54 @@ def open_dashboard(panel_url: str) -> bool:
     except Exception:
         LOG.exception("failed to open browser")
         return False
+
+
+def close_dashboard(timeout: float = 1.5) -> None:
+    """Close the app-mode panel window opened by open_dashboard(), if it is still open."""
+    global _APP_WINDOW
+    with _APP_WINDOW_LOCK:
+        proc, profile = _APP_WINDOW
+        _APP_WINDOW = (None, "")
+    alive = bool(proc is not None and proc.poll() is None)
+    LOG.info("close_dashboard: pid=%s alive=%s profile=%s", getattr(proc, "pid", None), alive, profile)
+    if proc is not None and proc.poll() is None:
+        if IS_WINDOWS:
+            # 先礼貌关闭（taskkill 不带 /F 发送 WM_CLOSE），超时再强制结束整棵进程树
+            for force in (False, True):
+                cmd = ["taskkill", "/T", "/PID", str(proc.pid)]
+                if force:
+                    cmd.insert(1, "/F")
+                try:
+                    subprocess.run(
+                        cmd,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=CREATE_NO_WINDOW,
+                        timeout=5,
+                    )
+                except Exception:
+                    LOG.debug("taskkill for panel window failed", exc_info=True)
+                try:
+                    proc.wait(timeout=timeout if not force else 1.5)
+                    break
+                except Exception:
+                    continue
+        else:
+            try:
+                proc.terminate()
+            except Exception:
+                LOG.debug("terminate panel window failed", exc_info=True)
+    if profile:
+        # 浏览器退出后清理临时配置目录；仍被占用时留给下次启动清扫
+        for _ in range(2):
+            shutil.rmtree(profile, ignore_errors=True)
+            if not os.path.isdir(profile):
+                break
+            try:
+                threading.Event().wait(0.3)
+            except Exception:
+                break
 
 
 def open_url(url: str) -> None:

@@ -2814,6 +2814,17 @@ input:disabled + .switch {
   color: var(--muted);
 }
 
+.exit-actions {
+  margin-top: 18px;
+  display: flex;
+  justify-content: center;
+}
+
+.exit-actions:empty,
+.exit-actions:has(> [hidden]:only-child) {
+  display: none;
+}
+
 /* ==========================================================================
    多文件夹共享列表（v2）
    ========================================================================== */

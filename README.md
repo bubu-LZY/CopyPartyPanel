@@ -57,6 +57,7 @@
 - **权限快速设置**：在「权限与安全」先选择要设置的文件夹，再用预设快速定权限，并可逐项微调读取 / 写入 / 移动 / 删除 / 点文件 / 管理；访问密码对所有网页类文件夹统一生效；SMB 按文件夹映射为只读或读写。
 - **默认管理员启动**：Windows 上面板默认通过 `ShellExecuteW("runas")` 自提权（UAC），以便一键配置原生 SMB、Anonymous 策略与防火墙；加 `--no-elevate` 可跳过提权（此时 SMB 相关配置会提示需要管理员权限）。
 - **托盘常驻**：打开管理面板、打开共享页面、复制链接、启动/停止、开机自启、打开共享文件夹、打开数据目录、退出。
+- **面板窗口随程序退出**：管理面板由程序以 Edge / Chrome `--app` 模式打开，使用独立临时浏览器配置（`%LOCALAPPDATA%\CopyPartyPanel\ui\run-*`），不共用日常浏览器资料；托盘退出、面板内退出、MCP `quit_panel` 或 `--shutdown` 时自动关闭该窗口并清理临时配置，不会影响用户自己的浏览器窗口。若面板已退出而页面仍残留（例如回退为默认浏览器标签），页面会显示「CopyParty 面板已退出」浮层，面板重新启动后点「重新加载页面」即可恢复。
 - **系统集成**：单实例（互斥量）、Job Object 保证退出时回收 copyparty 子进程、防火墙规则自动修复（`CopyParty Panel (copyparty.exe)` 与 `CopyParty Panel (SMB 445)`）、开机自启。
 
 ## 目录结构
@@ -149,6 +150,7 @@ REM 3) Inno Setup 编译安装程序 → dist\CopyPartyPanel-Setup-1.0.0.exe
 - 用户数据：`%APPDATA%\CopyPartyPanel`（`config.json`、`mounts.json`、`logs/`、`certs/`、`hist/`、`runtime.json`、`smb_anonymous.json`），可用环境变量 `CPP_PANEL_DATA` 覆盖。其中 `mounts.json` 保存盘符挂载列表（仅存于当前用户数据目录，密码字段供本机挂载使用；界面与 MCP 返回时只给出 `has_password`，不回显明文，传给 rclone 前用 `rclone obscure` 混淆），`smb_anonymous.json` 仅在开启过匿名 SMB 且尚未回滚时存在，记录 `acl`（各匿名目录及权限）、`null_shares` 与系统策略原值 `orig`（`restrict` / `eia` / `lbpu` / `guest` / `insecure_guest` / `deny_network`），供关闭匿名、停止共享、退出、卸载或配置失败时回滚。
 - 默认共享目录：`C:\Users\<用户名>\CopyPartyShare`（首次运行自动创建）；支持直接填写磁盘根目录如 `D:\`。
 - 管理面板端口：`127.0.0.1:39230–39240` 内自动选空闲端口。
+- 面板窗口临时浏览器配置：`%LOCALAPPDATA%\CopyPartyPanel\ui\run-*`（退出时自动清理，异常残留会在下次打开面板时清扫）。
 
 ## 配置字段（`config.json`，v2）
 
