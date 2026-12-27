@@ -9,7 +9,12 @@ ASSETS = os.path.join(ROOT, 'assets')
 
 datas = [(WEB, 'web'), (ASSETS, 'assets')]
 binaries = []
-hiddenimports = ['pystray._win32', 'app.smb_script', 'app.mcp', 'app.mount']
+hiddenimports = [
+    'pystray._win32', 'app.smb_script', 'app.mcp', 'app.mount', 'app.ui_window',
+    # 内嵌面板窗口（WebView2 / pywebview + pythonnet）
+    'webview', 'webview.platforms.edgechromium', 'webview.platforms.winforms',
+    'clr', 'clr_loader', 'clr_loader.netfx', 'pythonnet',
+]
 tmp_ret = collect_all('pystray')
 datas += tmp_ret[0]
 binaries += tmp_ret[1]

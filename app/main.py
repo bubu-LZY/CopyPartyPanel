@@ -158,6 +158,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-elevate", action="store_true")
     parser.add_argument("--cleanup", action="store_true")
     parser.add_argument("--mcp", action="store_true", help="run the MCP stdio channel (JSON-RPC over stdin/stdout)")
+    parser.add_argument("--ui-window", action="store_true", help="run the embedded WebView2 panel window")
+    parser.add_argument("--ui-url", default="", help="panel URL for --ui-window")
     args, _unknown = parser.parse_known_args(argv)
     raw_args = list(sys.argv[1:] if argv is None else argv)
 
@@ -200,6 +202,17 @@ def main(argv: list[str] | None = None) -> int:
             raise
         except Exception:
             LOG.exception("mcp stdio failed")
+            return 1
+
+    if args.ui_window:
+        # 内嵌面板窗口子进程（WebView2）：由托盘主进程拉起，不需要管理员权限
+        try:
+            setup_logging()
+            from app.ui_window import run_window
+
+            return run_window(args.ui_url)
+        except Exception:
+            LOG.exception("embedded panel window crashed")
             return 1
 
     # SMB sharing and firewall rules require elevation: request administrator by default.

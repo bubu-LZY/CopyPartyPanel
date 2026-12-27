@@ -57,21 +57,22 @@
 - **权限快速设置**：在「权限与安全」先选择要设置的文件夹，再用预设快速定权限，并可逐项微调读取 / 写入 / 移动 / 删除 / 点文件 / 管理；访问密码对所有网页类文件夹统一生效；SMB 按文件夹映射为只读或读写。
 - **默认管理员启动**：Windows 上面板默认通过 `ShellExecuteW("runas")` 自提权（UAC），以便一键配置原生 SMB、Anonymous 策略与防火墙；加 `--no-elevate` 可跳过提权（此时 SMB 相关配置会提示需要管理员权限）。
 - **托盘常驻**：打开管理面板、打开共享页面、复制链接、启动/停止、开机自启、打开共享文件夹、打开数据目录、退出。
-- **面板窗口随程序退出**：管理面板由程序以 Edge / Chrome `--app` 模式打开，使用独立临时浏览器配置（`%LOCALAPPDATA%\CopyPartyPanel\ui\run-*`），不共用日常浏览器资料；托盘退出、面板内退出、MCP `quit_panel` 或 `--shutdown` 时自动关闭该窗口并清理临时配置，不会影响用户自己的浏览器窗口。若面板已退出而页面仍残留（例如回退为默认浏览器标签），页面会显示「CopyParty 面板已退出」浮层，面板重新启动后点「重新加载页面」即可恢复。
+- **面板窗口随程序退出**：管理面板是一个**内嵌 WebView2 窗口**（`app/ui_window.py`，基于 pywebview + 系统自带 WebView2 运行时，类似 Electron 的轻量方案），由面板主进程拉起自己的 `--ui-window` 子进程显示，没有地址栏 / 标签页等浏览器外壳，也不依赖、不占用系统的 Edge / Chrome；窗口使用独立的临时 WebView2 数据目录（`%LOCALAPPDATA%\CopyPartyPanel\ui\wv-*`），关闭窗口只结束这个子进程（托盘继续运行），托盘退出、面板内退出、MCP `quit_panel` 或 `--shutdown` 时窗口随程序一起关闭并清理临时目录（子进程同时挂在 Job Object 上，即使面板崩溃也会一起退出）。仅当系统缺少 WebView2 运行时时才回退到 Edge/Chrome `--app` 窗口（独立临时配置 `run-*`）或默认浏览器；若面板已退出而页面仍残留，页面会显示「CopyParty 面板已退出」浮层，面板重新启动后点「重新加载页面」即可恢复。
 - **系统集成**：单实例（互斥量）、Job Object 保证退出时回收 copyparty 子进程、防火墙规则自动修复（`CopyParty Panel (copyparty.exe)` 与 `CopyParty Panel (SMB 445)`）、开机自启。
 
 ## 目录结构
 
 ```
 app/                 Python 后端（仅标准库 + cryptography + pystray/Pillow(托盘)）
-  main.py            入口：托盘、单实例、命令行 --autostart/--no-open/--shutdown/--wait/--version/--no-elevate/--cleanup/--mcp
+  main.py            入口：托盘、单实例、命令行 --autostart/--no-open/--shutdown/--wait/--version/--no-elevate/--cleanup/--mcp/--ui-window
   backend.py         状态机：生成 copyparty 命令行、SMB 共享与匿名访问编排、启动/停止/就绪检测/日志
   api.py             管理面板 HTTP 服务（ThreadingHTTPServer，仅 127.0.0.1，X-Panel-Token 鉴权）
   mcp.py             MCP 服务端：Streamable HTTP + stdio 双通道、21 个工具、远程客户端转发
   mount.py           盘符挂载：rclone mount（WebDAV/FTP/SFTP）+ WinFsp 检测/安装 + SMB net use
   network.py         网卡枚举与局域网/组网分组、端口占用检测
   certs.py           自签 TLS 证书生成
-  winutil.py         剪贴板、防火墙(netsh)、原生 SMB / 匿名访问(PowerShell)、开机自启(计划任务)、管理员提权、单实例等 Windows 封装
+  winutil.py         剪贴板、防火墙(netsh)、原生 SMB / 匿名访问(PowerShell)、开机自启(计划任务)、管理员提权、单实例、面板窗口（内嵌 WebView2 子进程 / 回退浏览器）等 Windows 封装
+  ui_window.py       内嵌管理面板窗口（pywebview + WebView2，独立子进程，随主程序退出）
   smb_script.py      多 SMB 共享批量差分配置与匿名系统策略的 PowerShell 脚本源
   utils.py           路径/日志/配置读写等工具
 web/                 桌面版前端面板（原生 HTML/CSS/JS，无框架、无构建步骤）
@@ -91,7 +92,7 @@ vendor/winfsp/winfsp-2.2.26323.msi             WinFsp 2.2 驱动安装包（GPLv
 ## 运行环境（构建机）
 
 - Windows 10/11 x64
-- Python 3.11 64 位：`pip install pyinstaller pystray pillow cryptography`
+- Python 3.11 64 位：`pip install pyinstaller pystray pillow cryptography pywebview`（pywebview 会自动带上 pythonnet / clr_loader，用于 WebView2 内嵌窗口）
 - Inno Setup 7（默认路径 `C:\Program Files\Inno Setup 7\ISCC.exe`，需带 `Languages\ChineseSimplified.isl`）
 
 ## 开发调试
@@ -134,6 +135,7 @@ REM 3) Inno Setup 编译安装程序 → dist\CopyPartyPanel-Setup-1.0.0.exe
 - 安装完成后自动放行两条入站规则（均 `profile=any`，先删后加）：`CopyParty Panel (copyparty.exe)` 与 `CopyParty Panel (SMB 445)`（TCP 445）。MCP 端口的防火墙规则 `CopyParty Panel (MCP)` 由面板启动 MCP 时按实际端口自动创建 / 更新。
 - 安装向导最后一页勾选「立即运行」时，启动的面板进程继承安装程序的管理员权限（不再经过 `runasoriginaluser`），因此首次启动即可直接配置 SMB 与防火墙。
 - 升级安装前会先执行 `--shutdown --wait`，必要时 `taskkill` 旧进程；`[Registry]` 不再写入 Run 自启项，统一由安装代码按任务选择写入计划任务或回退 Run 值。
+- 管理面板窗口使用系统自带的 WebView2 运行时（Windows 11 与装有新版 Edge 的 Windows 10 默认已具备），无需额外安装；缺失时自动回退到 Edge/Chrome `--app` 窗口。
 - 卸载时停止程序并执行 `--cleanup`（移除全部 `CopyParty*` 自建 SMB 共享、按 `smb_anonymous.json` 回滚匿名访问策略），删除两条防火墙规则、计划任务与 HKCU Run 值；交互卸载可选择是否同时删除 `%APPDATA%\CopyPartyPanel`（配置、日志、证书），静默卸载保留用户数据。
 
 ## SMB 共享（Windows 原生）说明
@@ -150,7 +152,7 @@ REM 3) Inno Setup 编译安装程序 → dist\CopyPartyPanel-Setup-1.0.0.exe
 - 用户数据：`%APPDATA%\CopyPartyPanel`（`config.json`、`mounts.json`、`logs/`、`certs/`、`hist/`、`runtime.json`、`smb_anonymous.json`），可用环境变量 `CPP_PANEL_DATA` 覆盖。其中 `mounts.json` 保存盘符挂载列表（仅存于当前用户数据目录，密码字段供本机挂载使用；界面与 MCP 返回时只给出 `has_password`，不回显明文，传给 rclone 前用 `rclone obscure` 混淆），`smb_anonymous.json` 仅在开启过匿名 SMB 且尚未回滚时存在，记录 `acl`（各匿名目录及权限）、`null_shares` 与系统策略原值 `orig`（`restrict` / `eia` / `lbpu` / `guest` / `insecure_guest` / `deny_network`），供关闭匿名、停止共享、退出、卸载或配置失败时回滚。
 - 默认共享目录：`C:\Users\<用户名>\CopyPartyShare`（首次运行自动创建）；支持直接填写磁盘根目录如 `D:\`。
 - 管理面板端口：`127.0.0.1:39230–39240` 内自动选空闲端口。
-- 面板窗口临时浏览器配置：`%LOCALAPPDATA%\CopyPartyPanel\ui\run-*`（退出时自动清理，异常残留会在下次打开面板时清扫）。
+- 面板窗口临时数据：`%LOCALAPPDATA%\CopyPartyPanel\ui\wv-*`（内嵌 WebView2 窗口，退出时自动清理；回退浏览器窗口时为 `run-*`；异常残留会在下次打开面板时清扫）。
 
 ## 配置字段（`config.json`，v2）
 

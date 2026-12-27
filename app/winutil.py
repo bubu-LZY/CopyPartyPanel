@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 import webbrowser
 from pathlib import Path
@@ -347,22 +348,45 @@ def find_app_browser() -> str | None:
     return None
 
 
-# 面板窗口（Edge/Chrome --app 模式）的进程句柄与临时浏览器配置目录；
-# 面板退出时由 close_dashboard() 结束这个浏览器实例，用户的日常浏览器不受影响。
+# 面板窗口：优先使用程序自带的 WebView2 内嵌窗口（子进程 app.ui_window，--ui-window），
+# 由主进程记住句柄并在退出时结束；仅当内嵌窗口不可用时才回退到 Edge/Chrome --app 窗口
+# （独立临时浏览器配置）。两种方式都不影响用户自己的浏览器。
 _APP_WINDOW: tuple[subprocess.Popen | None, str] = (None, "")
-_APP_WINDOW_LOCK = threading.Lock()
+_APP_JOB: "JobGuard | None" = None
+_APP_WINDOW_LOCK = threading.RLock()
+
+
+def _ui_root() -> str:
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP") or tempfile.gettempdir()
+    return os.path.join(base, "CopyPartyPanel", "ui")
+
+
+def _sweep_ui_profiles(prefixes: tuple[str, ...] = ("wv-", "run-"), tries: int = 5) -> None:
+    """Remove leftover per-window browser/WebView2 data dirs, retrying while files unlock."""
+    root = _ui_root()
+    for _ in range(tries):
+        try:
+            if not os.path.isdir(root):
+                return
+            names = [n for n in os.listdir(root) if n.startswith(prefixes)]
+            if not names:
+                return
+            for name in names:
+                shutil.rmtree(os.path.join(root, name), ignore_errors=True)
+            if not [n for n in os.listdir(root) if n.startswith(prefixes)]:
+                return
+        except Exception:
+            LOG.debug("failed to sweep UI profiles under %s", root, exc_info=True)
+            return
+        threading.Event().wait(0.35)
 
 
 def _new_app_profile() -> str:
-    """Create an ephemeral browser profile dir for the panel window and sweep stale ones."""
-    base = os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP") or tempfile.gettempdir()
-    root = os.path.join(base, "CopyPartyPanel", "ui")
+    """Create an ephemeral browser profile dir for the fallback --app window and sweep stale ones."""
+    root = _ui_root()
     try:
         os.makedirs(root, exist_ok=True)
-        for name in os.listdir(root):
-            if name.startswith("run-"):
-                # 上次异常退出残留的配置目录：仍被占用的会删除失败并被忽略
-                shutil.rmtree(os.path.join(root, name), ignore_errors=True)
+        _sweep_ui_profiles(("run-",))
         return tempfile.mkdtemp(prefix="run-", dir=root)
     except Exception:
         LOG.debug("failed to create UI browser profile under %s", root, exc_info=True)
@@ -386,43 +410,98 @@ def _app_window_args(browser: str, panel_url: str, profile: str) -> list[str]:
     return args
 
 
-def open_dashboard(panel_url: str) -> bool:
-    """Open the management UI, preferring a chromeless Edge/Chrome app window.
+def _embedded_window_cmd(panel_url: str) -> tuple[list[str], str | None]:
+    """Command line for the embedded WebView2 window child process."""
+    exe = str(Path(sys.executable).resolve())
+    if getattr(sys, "frozen", False):
+        return [exe, "--ui-window", "--ui-url", panel_url], None
+    root = str(Path(__file__).resolve().parent.parent)
+    return [exe, "-m", "app.main", "--ui-window", "--ui-url", panel_url], root
 
-    The window runs in its own throw-away browser profile so it is an independent
-    browser instance; its process handle is remembered so ``close_dashboard()`` can
-    close exactly this window when the panel exits.
+
+def _focus_existing_window() -> bool:
+    """Bring the already-open embedded panel window back to the foreground."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        from app import APP_NAME
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.FindWindowW.restype = ctypes.c_void_p
+        user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+        user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+        hwnd = user32.FindWindowW(None, APP_NAME)
+        if not hwnd:
+            return False
+        user32.ShowWindow(ctypes.c_void_p(hwnd), 9)  # SW_RESTORE
+        user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
+        return True
+    except Exception:
+        LOG.debug("focus existing panel window failed", exc_info=True)
+        return False
+
+
+def open_dashboard(panel_url: str) -> bool:
+    """Open the management UI window.
+
+    Preferred: the embedded WebView2 window (a child process of this program, no browser
+    chrome, closes together with the app). Fallback: Edge/Chrome ``--app`` window in a
+    throw-away profile, and finally the system default browser.
     """
-    global _APP_WINDOW
-    browser = find_app_browser()
-    if browser:
+    global _APP_WINDOW, _APP_JOB
+    with _APP_WINDOW_LOCK:
+        prev_proc, prev_profile = _APP_WINDOW
+        if prev_proc is not None and prev_proc.poll() is None:
+            # 已有面板窗口：把它带到前台（句柄保持不变）
+            _focus_existing_window()
+            return True
+
+        # 1) 内嵌 WebView2 窗口
         try:
-            with _APP_WINDOW_LOCK:
-                prev_proc, prev_profile = _APP_WINDOW
-            if prev_proc is not None and prev_proc.poll() is None:
-                # 已有面板窗口：用同一 profile 再启动一次只会把它带到前台，保留原句柄
-                subprocess.Popen(
-                    _app_window_args(browser, panel_url, prev_profile),
+            cmd, cwd = _embedded_window_cmd(panel_url)
+            proc = subprocess.Popen(
+                cmd,
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=CREATE_NO_WINDOW if IS_WINDOWS else 0,
+            )
+            job = JobGuard()
+            job.assign(proc.pid, getattr(proc, "_handle", None))
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline and proc.poll() is None:
+                time.sleep(0.1)
+            if proc.poll() is None:
+                _APP_WINDOW = (proc, "")
+                _APP_JOB = job
+                LOG.info("embedded panel window opened: pid=%s", proc.pid)
+                return True
+            LOG.warning("embedded panel window exited early (rc=%s); falling back to browser", proc.poll())
+            job.close()
+        except Exception:
+            LOG.exception("failed to launch embedded panel window")
+
+        # 2) 回退：Edge/Chrome --app 窗口
+        browser = find_app_browser()
+        if browser:
+            try:
+                profile = _new_app_profile()
+                proc = subprocess.Popen(
+                    _app_window_args(browser, panel_url, profile),
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     creationflags=DETACHED_PROCESS if IS_WINDOWS else 0,
                 )
-                return True
-            profile = _new_app_profile()
-            proc = subprocess.Popen(
-                _app_window_args(browser, panel_url, profile),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=DETACHED_PROCESS if IS_WINDOWS else 0,
-            )
-            with _APP_WINDOW_LOCK:
                 _APP_WINDOW = (proc, profile)
-            LOG.info("panel window opened: pid=%s profile=%s", proc.pid, profile)
-            return True
-        except Exception:
-            LOG.exception("failed to launch app-mode browser")
+                LOG.info("panel window opened: pid=%s profile=%s", proc.pid, profile)
+                return True
+            except Exception:
+                LOG.exception("failed to launch app-mode browser")
+
+    # 3) 回退：系统默认浏览器
     try:
         return bool(webbrowser.open(panel_url))
     except Exception:
@@ -431,14 +510,16 @@ def open_dashboard(panel_url: str) -> bool:
 
 
 def close_dashboard(timeout: float = 1.5) -> None:
-    """Close the app-mode panel window opened by open_dashboard(), if it is still open."""
-    global _APP_WINDOW
+    """Close the panel window opened by open_dashboard(), if it is still open."""
+    global _APP_WINDOW, _APP_JOB
     with _APP_WINDOW_LOCK:
         proc, profile = _APP_WINDOW
+        job = _APP_JOB
         _APP_WINDOW = (None, "")
+        _APP_JOB = None
     alive = bool(proc is not None and proc.poll() is None)
-    LOG.info("close_dashboard: pid=%s alive=%s profile=%s", getattr(proc, "pid", None), alive, profile)
-    if proc is not None and proc.poll() is None:
+    LOG.info("close_dashboard: pid=%s alive=%s", getattr(proc, "pid", None), alive)
+    if alive:
         if IS_WINDOWS:
             # 先礼貌关闭（taskkill 不带 /F 发送 WM_CLOSE），超时再强制结束整棵进程树
             for force in (False, True):
@@ -466,6 +547,12 @@ def close_dashboard(timeout: float = 1.5) -> None:
                 proc.terminate()
             except Exception:
                 LOG.debug("terminate panel window failed", exc_info=True)
+    if job is not None:
+        try:
+            # 关闭 Job 句柄：KILL_ON_JOB_CLOSE 确保窗口子进程（含 WebView2 子进程）不会残留
+            job.close()
+        except Exception:
+            LOG.debug("closing UI job object failed", exc_info=True)
     if profile:
         # 浏览器退出后清理临时配置目录；仍被占用时留给下次启动清扫
         for _ in range(2):
@@ -476,6 +563,7 @@ def close_dashboard(timeout: float = 1.5) -> None:
                 threading.Event().wait(0.3)
             except Exception:
                 break
+    _sweep_ui_profiles()
 
 
 def open_url(url: str) -> None:
