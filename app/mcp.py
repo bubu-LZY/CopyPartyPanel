@@ -20,12 +20,13 @@ import logging
 import secrets
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
 from urllib import request as urlrequest
 
 from app import APP_NAME, APP_VERSION
-from app.backend import UserError
+from app.backend import PERM_PRESETS, UserError
 
 LOG = logging.getLogger(__name__)
 
@@ -36,13 +37,57 @@ MAX_BODY = 1024 * 1024
 
 # --------------------------------------------------------------------------- tools
 
-_PERM_LABELS = {"r": "浏览与下载", "w": "上传", "m": "移动", "d": "删除", "a": "管理"}
+_PERM_LABELS = {"r": "浏览与下载", "w": "上传", "m": "移动", "d": "删除", "a": "管理面板", ".": "查看隐藏文件"}
+_PERM_KEYS = ["r", "w", "m", "d", "a", "."]
+_PRESET_IDS = [p["id"] for p in PERM_PRESETS]
+
+
+def _resolve_perms(args: dict[str, Any], *, default: list[str] | None = None) -> list[str] | None:
+    """Resolve the `permissions` / `preset` arguments into a permission list.
+
+    Returns None when neither argument was supplied and `default` is None.
+    """
+    perms = args.get("permissions")
+    preset = args.get("preset")
+    if perms is not None and preset:
+        raise UserError("permissions 与 preset 只能指定一个", "bad_permissions")
+    if preset:
+        key = str(preset).strip().lower()
+        found = next((p for p in PERM_PRESETS if p["id"] == key), None)
+        if found is None:
+            raise UserError(f"未知的权限预设：{preset}（可选 {' / '.join(_PRESET_IDS)}）", "bad_preset")
+        return list(found["perms"])
+    if perms is None:
+        return list(default) if default is not None else None
+    if not isinstance(perms, list) or not perms:
+        raise UserError("permissions 必须是包含至少一项权限的数组", "bad_permissions")
+    out = [str(p) for p in perms]
+    bad = [p for p in out if p not in _PERM_KEYS]
+    if bad:
+        raise UserError(
+            f"未知的权限项：{', '.join(bad)}（可选 {' / '.join(_PERM_KEYS)}：r 浏览下载 / w 上传 / m 移动 / d 删除 / a 管理面板 / . 查看隐藏文件）",
+            "bad_permissions",
+        )
+    return out
 
 _TOOLS: list[dict[str, Any]] = [
     {
         "name": "get_status",
-        "description": "查询面板与共享服务当前状态：是否运行、启用的协议与端口、全部连接与端点地址。",
+        "description": "查询面板与共享服务当前状态：是否运行、启用的协议与端口、全部连接与端点地址、MCP 自身信息、开机自启与数据目录。",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "get_network",
+        "description": (
+            "查询本机网卡：局域网网卡、组网（Tailscale / ZeroTier / EasyTier 等）网卡及各自 IP、网关、"
+            "推荐使用的地址。用于给 update_settings 的 bind_ip / bind_ip_overlay 挑选网卡；"
+            "传 refresh=true 可强制重新扫描（等同界面「重新扫描」）。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"refresh": {"type": "boolean", "description": "是否强制重新扫描网卡（默认 false）"}},
+            "additionalProperties": False,
+        },
     },
     {
         "name": "list_connections",
@@ -60,7 +105,11 @@ _TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "add_connection",
-        "description": "新增一个共享连接（文件夹）。一次配齐：文件夹、共享方式、权限、SMB 名称、匿名 SMB、启用状态。",
+        "description": (
+            "新增一个共享连接（文件夹）。一次配齐：文件夹、共享方式、权限、SMB 名称、匿名 SMB、启用状态。"
+            "权限可用 permissions（r 浏览下载 / w 上传 / m 移动 / d 删除 / a 管理面板 / . 查看隐藏文件）"
+            "或 preset（read 只读 / upload 仅上传 / readwrite 上传下载 / modify 读写管理 / full 完全管理）。"
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -69,8 +118,13 @@ _TOOLS: list[dict[str, Any]] = [
                 "smb": {"type": "boolean", "description": "是否通过 Windows 原生 SMB 共享（默认 false）"},
                 "permissions": {
                     "type": "array",
-                    "items": {"type": "string", "enum": ["r", "w", "m", "d"]},
-                    "description": "权限组合：r 浏览下载 / w 上传 / m 移动 / d 删除（默认 [\"r\",\"w\"]）",
+                    "items": {"type": "string", "enum": ["r", "w", "m", "d", "a", "."]},
+                    "description": "权限组合：r 浏览下载 / w 上传 / m 移动 / d 删除 / a 管理面板 / . 查看隐藏文件（默认 [\"r\",\"w\"]）",
+                },
+                "preset": {
+                    "type": "string",
+                    "enum": ["read", "upload", "readwrite", "modify", "full"],
+                    "description": "权限预设（与 permissions 二选一）：read 只读浏览 / upload 仅上传 / readwrite 上传下载 / modify 读写管理 / full 完全管理",
                 },
                 "smb_name": {"type": "string", "description": "SMB 共享名，留空自动命名"},
                 "smb_anonymous": {"type": "boolean", "description": "该文件夹是否允许匿名 SMB 访问（默认 false）"},
@@ -82,7 +136,9 @@ _TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "update_connection",
-        "description": "修改一个已有连接的配置：文件夹路径、共享方式、权限、SMB 名称、匿名开关、启用状态。",
+        "description": (
+            "修改一个已有连接的配置：文件夹路径、共享方式、权限（permissions 或 preset）、SMB 名称、匿名开关、启用状态。"
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -90,7 +146,8 @@ _TOOLS: list[dict[str, Any]] = [
                 "folder": {"type": "string"},
                 "web": {"type": "boolean"},
                 "smb": {"type": "boolean"},
-                "permissions": {"type": "array", "items": {"type": "string", "enum": ["r", "w", "m", "d"]}},
+                "permissions": {"type": "array", "items": {"type": "string", "enum": ["r", "w", "m", "d", "a", "."]}},
+                "preset": {"type": "string", "enum": ["read", "upload", "readwrite", "modify", "full"]},
                 "smb_name": {"type": "string"},
                 "smb_anonymous": {"type": "boolean"},
                 "enabled": {"type": "boolean"},
@@ -193,6 +250,34 @@ _TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "set_autostart",
+        "description": "开启或关闭开机自动启动（登录 Windows 后自动进入托盘并恢复共享）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"enabled": {"type": "boolean", "description": "true 开启 / false 关闭"}},
+            "required": ["enabled"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "repair_firewall",
+        "description": "重建 Windows 防火墙规则：放行 copyparty.exe 与 SMB（TCP 445）入站连接（等同界面「修复防火墙」）。",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "restart_mcp",
+        "description": "重新检测网卡并重启 MCP 监听（新装了组网工具或换了网络后用；等同界面「重新检测网卡并重启 MCP」）。",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "quit_panel",
+        "description": (
+            "退出面板程序：停止全部共享、卸载全部挂载并结束托盘进程，MCP 也会随之断开。"
+            "仅在用户明确要求退出/关闭面板程序时使用；如果只是想停止文件共享，请改用 set_service_enabled(false)。"
+        ),
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
         "name": "list_mounts",
         "description": "列出全部挂载配置：类型、地址、盘符、是否挂载、WinFsp/rclone 环境状态。",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -224,11 +309,12 @@ _TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "update_mount",
-        "description": "修改挂载配置（地址、账号密码、盘符、名称）；修改时先卸载再按新配置重新挂载。",
+        "description": "修改挂载配置（协议类型、地址、账号密码、盘符、名称）；修改时先卸载再按新配置重新挂载。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "id": {"type": "string", "description": "挂载 id"},
+                "type": {"type": "string", "enum": ["webdav", "ftp", "sftp", "smb"], "description": "挂载协议类型（一般无需修改）"},
                 "target": {"type": "string"},
                 "user": {"type": "string"},
                 "password": {"type": "string"},
@@ -298,8 +384,27 @@ class LocalClient:
     def config_apply(self, cfg: dict[str, Any]) -> dict[str, Any]:
         return self.backend.apply_config(cfg)
 
-    def network(self) -> dict[str, Any]:
-        return self.backend.get_network_payload()
+    def network(self, refresh: bool = False) -> dict[str, Any]:
+        return self.backend.get_network_payload(force=bool(refresh))
+
+    def autostart(self, enabled: bool) -> dict[str, Any]:
+        return self.backend.set_autostart(bool(enabled))
+
+    def firewall_repair(self) -> dict[str, Any]:
+        ok, message = self.backend.firewall_repair()
+        return {"ok": bool(ok), "message": message}
+
+    def mcp_restart(self) -> dict[str, Any]:
+        cb = getattr(self.backend, "mcp_reload_cb", None)
+        if cb is None:
+            raise UserError("MCP 服务未初始化", "mcp_missing")
+        cb()
+        time.sleep(0.4)  # allow the reload thread to rebind
+        return {"ok": True, "mcp": self.backend.get_status().get("mcp")}
+
+    def quit_panel(self) -> dict[str, Any]:
+        threading.Timer(0.5, self.backend.request_quit).start()
+        return {"ok": True, "message": "面板即将退出：正在停止共享、卸载挂载并结束进程"}
 
     def mounts(self) -> dict[str, Any]:
         return self.backend.get_mounts()
@@ -356,8 +461,20 @@ class RemoteClient:
     def config_apply(self, cfg: dict[str, Any]) -> dict[str, Any]:
         return self._call("POST", "/api/config", cfg)["status"]
 
-    def network(self) -> dict[str, Any]:
-        return self._call("GET", "/api/network")
+    def network(self, refresh: bool = False) -> dict[str, Any]:
+        return self._call("GET", "/api/network?refresh=1" if refresh else "/api/network")
+
+    def autostart(self, enabled: bool) -> dict[str, Any]:
+        return self._call("POST", "/api/autostart", {"enabled": bool(enabled)})
+
+    def firewall_repair(self) -> dict[str, Any]:
+        return self._call("POST", "/api/firewall/repair", {})
+
+    def mcp_restart(self) -> dict[str, Any]:
+        return self._call("POST", "/api/mcp-restart", {})
+
+    def quit_panel(self) -> dict[str, Any]:
+        return self._call("POST", "/api/shutdown", {})
 
     def mounts(self) -> dict[str, Any]:
         return self._call("GET", "/api/mounts")
@@ -456,6 +573,23 @@ def dispatch_tool(client: LocalClient | RemoteClient, name: str, args: dict[str,
             tail = 80
         return client.logs(tail)
 
+    if name == "get_network":
+        return client.network(bool(args.get("refresh")))
+
+    if name == "set_autostart":
+        if "enabled" not in args or args.get("enabled") is None:
+            raise UserError("请提供 enabled（true 开启 / false 关闭）", "bad_request")
+        return client.autostart(bool(args["enabled"]))
+
+    if name == "repair_firewall":
+        return client.firewall_repair()
+
+    if name == "restart_mcp":
+        return client.mcp_restart()
+
+    if name == "quit_panel":
+        return client.quit_panel()
+
     # ---- mount tools
     if name == "list_mounts":
         return client.mounts()
@@ -486,11 +620,7 @@ def dispatch_tool(client: LocalClient | RemoteClient, name: str, args: dict[str,
         for sh in shares:
             if str(sh.get("folder") or "").replace("/", "\\").rstrip("\\").lower() == fkey:
                 raise UserError(f"该文件夹已在共享列表中：{folder}", "folder_duplicate")
-        perms = args.get("permissions")
-        if perms is None:
-            perms = ["r", "w"]
-        if not isinstance(perms, list) or not perms:
-            raise UserError("permissions 必须是包含至少一项权限的数组", "bad_permissions")
+        perms = _resolve_perms(args, default=["r", "w"])
         sid = _new_share_id({str(sh.get("id")) for sh in shares})
         shares.append(
             {
@@ -515,11 +645,11 @@ def dispatch_tool(client: LocalClient | RemoteClient, name: str, args: dict[str,
             raise UserError(f"找不到连接：{sid}", "share_missing")
         if "folder" in args and str(args.get("folder") or "").strip():
             target["folder"] = str(args["folder"]).strip()
-        if "permissions" in args:
-            perms = args.get("permissions")
-            if not isinstance(perms, list) or not perms:
-                raise UserError("permissions 必须是包含至少一项权限的数组", "bad_permissions")
-            target["permissions"] = [str(p) for p in perms]
+        if "permissions" in args or "preset" in args:
+            perms = _resolve_perms(args)
+            if perms is None:
+                raise UserError("permissions / preset 不能为空", "bad_permissions")
+            target["permissions"] = perms
         for key in ("web", "smb", "smb_anonymous", "enabled"):
             if key in args:
                 target[key] = bool(args[key])
@@ -602,9 +732,10 @@ def handle_message(client: Any, msg: Any) -> dict[str, Any] | None:
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": APP_NAME, "version": APP_VERSION},
                     "instructions": (
-                        "CopyParty 面板 MCP：可用工具管理文件共享服务——查询状态、增删改查共享连接"
-                        "（文件夹 / 方式 / 权限 / SMB / 匿名）、启停服务与单个连接、修改协议端口账号密码、读取日志，"
-                        "以及创建 / 启停 / 删除盘符挂载（WebDAV / FTP / SFTP / SMB）。"
+                        "CopyParty 面板 MCP：可用工具管理文件共享服务——查询状态与网卡、增删改查共享连接"
+                        "（文件夹 / 方式 / 权限与预设 / SMB / 匿名）、启停服务与单个连接、修改协议端口账号密码与 MCP 访问范围、"
+                        "读取日志、开关开机自启、修复防火墙、重启 MCP，以及创建 / 启停 / 删除盘符挂载（WebDAV / FTP / SFTP / SMB）与安装 WinFsp；"
+                        "quit_panel 会退出整个面板进程，仅在用户明确要求时使用。"
                     ),
                 }
             )

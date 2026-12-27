@@ -36,7 +36,7 @@
   - **stdio**：`CopyPartyPanel.exe --mcp`，通过 `runtime.json` 里的端口与令牌把 stdin/stdout 上的 JSON-RPC 转发给正在运行的面板，适合把命令直接填进客户端配置。
   - 默认 `enabled=true`、`allow_lan=true`、`allow_overlay=true`：面板启动时自动绑定 `127.0.0.1` 以及**全部局域网网卡与全部组网（Tailscale / ZeroTier / EasyTier 等）网卡地址**，并自动创建防火墙规则 `CopyParty Panel (MCP)`（TCP 端口）；界面可单独取消局域网 / 组网，保存后立即重启监听。
   - **一键复制 MCP JSON**：「MCP 与远程」页的「复制 MCP JSON」按钮会把可直接粘贴到客户端的 `mcpServers` 配置（优先取本机地址，并附带当前真实访问令牌）写入剪贴板，省去手动拼接 URL 与 `Authorization` 头；页面下方展示的是不含真实令牌的示例。
-  - 工具共 16 个：`get_status`、`list_connections`、`get_connection_info`、`add_connection`、`update_connection`、`remove_connection`、`set_connection_enabled`、`set_service_enabled`、`update_settings`、`get_logs`、`list_mounts`、`create_mount`、`update_mount`、`remove_mount`、`set_mount_enabled`、`install_winfsp`。
+  - 工具共 21 个：`get_status`、`get_network`、`list_connections`、`get_connection_info`、`add_connection`、`update_connection`、`remove_connection`、`set_connection_enabled`、`set_service_enabled`、`update_settings`、`get_logs`、`set_autostart`、`repair_firewall`、`restart_mcp`、`quit_panel`、`list_mounts`、`create_mount`、`update_mount`、`remove_mount`、`set_mount_enabled`、`install_winfsp`。基本覆盖界面上所有可操作项（仅「打开共享页面 / 打开数据目录 / 选择文件夹对话框 / 复制到剪贴板 / 随机生成密码」等纯桌面交互未暴露给 Agent）。
 - **一键挂载（rclone + WinFsp）**：内置 [rclone](https://rclone.org/) v1.76.1（`vendor/rclone/rclone.exe`，MIT License）与 [WinFsp](https://winfsp.dev/) 2.2 驱动安装包（`vendor/winfsp/winfsp-2.2.26323.msi`）。新建挂载选择协议（WebDAV / FTP / SFTP / SMB）、目标地址、账号密码与盘符，即可把远程目录挂成本地盘符（如 `Z:`），在资源管理器里像本地磁盘一样读写。
   - WebDAV / FTP / SFTP 走 `rclone mount` + WinFsp（首次使用需安装 WinFsp：安装程序可选组件默认勾选，面板「挂载管理」与 MCP `install_winfsp` 也能一键静默安装）。
   - SMB 走 Windows 原生 `net use`，无需 WinFsp 与 rclone。
@@ -66,7 +66,7 @@ app/                 Python 后端（仅标准库 + cryptography + pystray/Pillo
   main.py            入口：托盘、单实例、命令行 --autostart/--no-open/--shutdown/--wait/--version/--no-elevate/--cleanup/--mcp
   backend.py         状态机：生成 copyparty 命令行、SMB 共享与匿名访问编排、启动/停止/就绪检测/日志
   api.py             管理面板 HTTP 服务（ThreadingHTTPServer，仅 127.0.0.1，X-Panel-Token 鉴权）
-  mcp.py             MCP 服务端：Streamable HTTP + stdio 双通道、16 个工具、远程客户端转发
+  mcp.py             MCP 服务端：Streamable HTTP + stdio 双通道、21 个工具、远程客户端转发
   mount.py           盘符挂载：rclone mount（WebDAV/FTP/SFTP）+ WinFsp 检测/安装 + SMB net use
   network.py         网卡枚举与局域网/组网分组、端口占用检测
   certs.py           自签 TLS 证书生成
@@ -197,9 +197,9 @@ REM 3) Inno Setup 编译安装程序 → dist\CopyPartyPanel-Setup-1.0.0.exe
 ```
 
 - 工具一览：
-  - 查询：`get_status`（共享状态、端点、挂载与 MCP 自身信息）、`list_connections`、`get_connection_info`、`get_logs`；
-  - 连接：`add_connection`、`update_connection`、`remove_connection`、`set_connection_enabled`；
-  - 全局：`set_service_enabled`（启停共享总开关）、`update_settings`（协议、端口、模式、网卡、密码、FTP 账号、MCP 访问范围等）；
+  - 查询：`get_status`（共享状态、端点、挂载与 MCP 自身信息、开机自启、数据目录）、`get_network`（网卡枚举与组网检测，`refresh=true` 强制重新扫描）、`list_connections`、`get_connection_info`、`get_logs`；
+  - 连接：`add_connection`、`update_connection`、`remove_connection`、`set_connection_enabled`；权限既可用 `permissions`（`r` 浏览下载 / `w` 上传 / `m` 移动 / `d` 删除 / `a` 管理面板 / `.` 查看隐藏文件），也可用 `preset`（`read` / `upload` / `readwrite` / `modify` / `full`，与界面 5 个权限预设一一对应）；
+  - 全局：`set_service_enabled`（启停共享总开关）、`update_settings`（协议、端口、模式、网卡、密码、FTP 账号、MCP 访问范围等）、`set_autostart`（开机自启）、`repair_firewall`（重建 copyparty / SMB 防火墙规则）、`restart_mcp`（重新检测网卡并重启 MCP）、`quit_panel`（退出面板进程，会停止共享并卸载挂载）；
   - 挂载：`list_mounts`、`create_mount`、`update_mount`、`remove_mount`、`set_mount_enabled`、`install_winfsp`。
 - 默认访问范围：`enabled=true`、`allow_lan=true`、`allow_overlay=true`。即只要本机存在局域网 / 组网网卡，MCP 就同时监听这些网卡地址（实测同时绑定 `127.0.0.1`、局域网 IP 与 Tailscale / EasyTier 等组网 IP），并自动创建入站防火墙规则 `CopyParty Panel (MCP)`；可在界面取消勾选或通过 `update_settings` 收紧，保存后 MCP 自动按新范围重启。
 
