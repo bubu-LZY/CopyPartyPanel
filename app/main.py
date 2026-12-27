@@ -207,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.ui_window:
         # 内嵌面板窗口子进程（WebView2）：由托盘主进程拉起，不需要管理员权限
         try:
-            setup_logging()
+            setup_logging(rotate=False)
             from app.ui_window import run_window
 
             return run_window(args.ui_url)

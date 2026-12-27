@@ -120,13 +120,17 @@ def read_json(path: Path, default: Any = None) -> Any:
         return default
 
 
-def setup_logging() -> None:
+def setup_logging(rotate: bool = True) -> None:
     try:
         logfile = panel_log_path()
         logfile.parent.mkdir(parents=True, exist_ok=True)
-        handler = logging.handlers.RotatingFileHandler(
-            logfile, maxBytes=1_000_000, backupCount=2, encoding="utf-8"
-        )
+        if rotate:
+            handler: logging.Handler = logging.handlers.RotatingFileHandler(
+                logfile, maxBytes=1_000_000, backupCount=2, encoding="utf-8"
+            )
+        else:
+            # 辅助子进程（如内嵌面板窗口）只追加日志，不与主进程争抢日志轮转
+            handler = logging.FileHandler(logfile, encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
         root = logging.getLogger()
         root.setLevel(logging.INFO)

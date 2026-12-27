@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import sys
 import tempfile
 import time
 
@@ -19,6 +20,41 @@ from app import APP_NAME
 
 LOG = logging.getLogger("app.ui_window")
 WINDOW_BG = "#f5f5f7"
+WEBVIEW2_CLIENT = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+
+
+def webview2_available() -> bool:
+    """检测系统是否安装了 WebView2 运行时（Win11 / 新版 Edge 自带）。"""
+    if not sys.platform.startswith("win"):
+        return False
+    try:
+        import winreg
+    except Exception:
+        return False
+    for hive, path in (
+        (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}"),
+        (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}"),
+        (winreg.HKEY_CURRENT_USER, rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}"),
+    ):
+        try:
+            with winreg.OpenKey(hive, path) as key:
+                pv, _ = winreg.QueryValueEx(key, "pv")
+                if str(pv).strip() and str(pv).strip() != "0.0.0.0":
+                    return True
+        except OSError:
+            continue
+    # 注册表缺失时再看安装目录（部分精简系统只保留了程序目录）
+    for base in (
+        os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+        os.environ.get("ProgramFiles", r"C:\Program Files"),
+    ):
+        app_dir = os.path.join(base, "Microsoft", "EdgeWebView", "Application")
+        try:
+            if any(name[:1].isdigit() and os.path.isdir(os.path.join(app_dir, name)) for name in os.listdir(app_dir)):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _profile_dir() -> str:
@@ -53,6 +89,9 @@ def run_window(url: str) -> int:
     """在当前（子）进程主线程里显示内嵌面板窗口，直到用户关闭窗口。"""
     if not url:
         return 2
+    if not webview2_available():
+        LOG.warning("WebView2 runtime not found; embedded panel window unavailable")
+        return 4
     try:
         import webview
     except Exception:

@@ -454,34 +454,66 @@ def open_dashboard(panel_url: str) -> bool:
         prev_proc, prev_profile = _APP_WINDOW
         if prev_proc is not None and prev_proc.poll() is None:
             # 已有面板窗口：把它带到前台（句柄保持不变）
+            if prev_profile:
+                browser = find_app_browser()
+                if browser:
+                    try:
+                        subprocess.Popen(
+                            _app_window_args(browser, panel_url, prev_profile),
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            creationflags=DETACHED_PROCESS if IS_WINDOWS else 0,
+                        )
+                        return True
+                    except Exception:
+                        LOG.debug("failed to re-activate browser window", exc_info=True)
             _focus_existing_window()
             return True
+        if _APP_JOB is not None:
+            # 上一个窗口已被用户关闭：释放其 Job 句柄，避免句柄泄漏
+            try:
+                _APP_JOB.close()
+            except Exception:
+                LOG.debug("closing stale UI job failed", exc_info=True)
+            _APP_JOB = None
+        _APP_WINDOW = (None, "")
 
-        # 1) 内嵌 WebView2 窗口
+        # 1) 内嵌 WebView2 窗口（系统没有 WebView2 运行时则直接走浏览器回退）
         try:
-            cmd, cwd = _embedded_window_cmd(panel_url)
-            proc = subprocess.Popen(
-                cmd,
-                cwd=cwd,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=CREATE_NO_WINDOW if IS_WINDOWS else 0,
-            )
-            job = JobGuard()
-            job.assign(proc.pid, getattr(proc, "_handle", None))
-            deadline = time.monotonic() + 1.5
-            while time.monotonic() < deadline and proc.poll() is None:
-                time.sleep(0.1)
-            if proc.poll() is None:
-                _APP_WINDOW = (proc, "")
-                _APP_JOB = job
-                LOG.info("embedded panel window opened: pid=%s", proc.pid)
-                return True
-            LOG.warning("embedded panel window exited early (rc=%s); falling back to browser", proc.poll())
-            job.close()
+            from app.ui_window import webview2_available
+
+            has_webview2 = webview2_available()
         except Exception:
-            LOG.exception("failed to launch embedded panel window")
+            LOG.debug("webview2 availability check failed", exc_info=True)
+            has_webview2 = False
+        if has_webview2:
+            try:
+                cmd, cwd = _embedded_window_cmd(panel_url)
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=cwd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=CREATE_NO_WINDOW if IS_WINDOWS else 0,
+                )
+                job = JobGuard()
+                job.assign(proc.pid, getattr(proc, "_handle", None))
+                deadline = time.monotonic() + 1.5
+                while time.monotonic() < deadline and proc.poll() is None:
+                    time.sleep(0.1)
+                if proc.poll() is None:
+                    _APP_WINDOW = (proc, "")
+                    _APP_JOB = job
+                    LOG.info("embedded panel window opened: pid=%s", proc.pid)
+                    return True
+                LOG.warning("embedded panel window exited early (rc=%s); falling back to browser", proc.poll())
+                job.close()
+            except Exception:
+                LOG.exception("failed to launch embedded panel window")
+        else:
+            LOG.info("WebView2 runtime unavailable; falling back to browser window")
 
         # 2) 回退：Edge/Chrome --app 窗口
         browser = find_app_browser()

@@ -176,6 +176,8 @@ begin
   begin
     ExecHidden(ExePath, '--cleanup');
   end;
+  // 清理面板窗口的临时数据（内嵌 WebView2 窗口 / 回退浏览器配置，均为可再生的缓存）
+  DelTree(ExpandConstant('{localappdata}\CopyPartyPanel\ui'), True, True, True);
 
   Netsh := ExpandConstant('{sys}\netsh.exe');
   ExecHidden(Netsh, 'advfirewall firewall delete rule name="{#FirewallRule}"');
