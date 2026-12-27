@@ -45,6 +45,19 @@ def main() -> int:
     print(f"PANEL_TOKEN={backend.token}", flush=True)
     print(f"DATA_DIR={backend.data_dir}", flush=True)
 
+    # 与正式入口一致：按配置启动 MCP 端点（开发调试时也能联调 MCP / 复制 MCP JSON）
+    from app.mcp import MCPServer
+
+    mcp_server = MCPServer(backend)
+    backend.mcp_server = mcp_server
+    if (backend.config.get("mcp") or {}).get("enabled", True):
+        try:
+            mcp_server.start()
+            print(f"MCP_URLS={mcp_server.describe().get('urls')}", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"MCP_ERROR={exc}", flush=True)
+    backend.mcp_reload_cb = lambda: mcp_server.start()
+
     if args.start:
         try:
             backend.set_service_enabled(True)
@@ -59,6 +72,7 @@ def main() -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        mcp_server.stop()
         backend.shutdown()
         server.shutdown()
         server.server_close()

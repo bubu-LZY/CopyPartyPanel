@@ -54,6 +54,7 @@
   let qrSelection = '';
   let qrRendered = '';
   let pwVisible = false;
+  let ftpPwVisible = false;
   let uptimeStart = 0;
   const logs = [];
   const shareDom = new Map();
@@ -200,8 +201,16 @@
       protocols: { http: !!p.http, https: !!p.https, webdav: !!p.webdav, ftp: !!p.ftp, tftp: !!p.tftp, smb: !!p.smb },
       ports: { web: portNum(ports.web), ftp: portNum(ports.ftp), tftp: portNum(ports.tftp) },
       password: String(c.password === null || c.password === undefined ? '' : c.password),
+      ftp_user: String(c.ftp_user === null || c.ftp_user === undefined ? '' : c.ftp_user).trim(),
+      ftp_password: String(c.ftp_password === null || c.ftp_password === undefined ? '' : c.ftp_password),
+      mcp: normalizeMcp(c.mcp),
       share_enabled: c.share_enabled !== false,
     };
+  }
+
+  function normalizeMcp(raw) {
+    const m = raw && typeof raw === 'object' ? raw : {};
+    return { enabled: m.enabled !== false, allow_lan: m.allow_lan !== false, allow_overlay: m.allow_overlay !== false };
   }
 
   function cfgForCompare(c) {
@@ -215,7 +224,10 @@
       mode: n.mode, bind_ip: n.bind_ip, bind_ip_overlay: n.bind_ip_overlay,
       protocols: [n.protocols.http, n.protocols.https, n.protocols.webdav, n.protocols.ftp, n.protocols.tftp, n.protocols.smb],
       ports: [port(n.ports.web), port(n.ports.ftp), port(n.ports.tftp)],
-      password: n.password.trim(), share_enabled: n.share_enabled,
+      password: n.password.trim(),
+      ftp_user: n.ftp_user.trim(), ftp_password: n.ftp_password.trim(),
+      mcp: [n.mcp.enabled, n.mcp.allow_lan, n.mcp.allow_overlay],
+      share_enabled: n.share_enabled,
     };
   }
 
@@ -330,6 +342,9 @@
         '共享范围：' + modeLabel(c.mode),
         '启用协议：' + protoLabel(p),
         '访问密码：' + (c.password ? '已启用（示例）' : '未启用（示例）'),
+        'FTP 登录：' + (c.ftp_user && c.ftp_password && p.ftp
+          ? '账号 ' + c.ftp_user + ' / 密码 ' + c.ftp_password + '（示例，仅内存）'
+          : (c.password ? '账号 share / 访问密码（示例）' : 'anonymous / k（示例）')),
         '共享文件夹：' + enabledShares.length + ' 个',
         '',
       ];
@@ -464,6 +479,20 @@
       else if (t.length < 4) errs.password = '访问密码至少需要 4 个字符';
       else if (t.length > 128) errs.password = '访问密码不能超过 128 个字符';
     }
+
+    const fu = draft.ftp_user.trim();
+    if (fu) {
+      if (!/^[A-Za-z0-9._@-]{1,64}$/.test(fu)) errs.ftpUser = 'FTP 用户名只能包含字母、数字、点、下划线、@ 和连字符，且不超过 64 个字符';
+      else if (fu.toLowerCase() === 'share' || fu.toLowerCase() === 'anonymous') errs.ftpUser = 'FTP 用户名不能使用保留名称 share 或 anonymous，请换一个';
+    }
+    if (fu) {
+      const fp = draft.ftp_password;
+      const t2 = fp.trim();
+      if (!t2) errs.ftpPassword = '启用 FTP 独立账号时，请填写 FTP 密码（或点击「随机生成」）';
+      else if (/[\u0000-\u001f\u007f]/.test(fp)) errs.ftpPassword = 'FTP 密码不能包含换行或控制字符';
+      else if (t2.length < 4) errs.ftpPassword = 'FTP 密码至少需要 4 个字符';
+      else if (t2.length > 128) errs.ftpPassword = 'FTP 密码不能超过 128 个字符';
+    }
     return errs;
   }
 
@@ -475,6 +504,8 @@
       ['portTftp', '#portTftp', 'protocols'],
       ['protocols', 'input[data-proto-toggle]', 'protocols'],
       ['password', '#passwordInput', 'access'],
+      ['ftpUser', '#ftpUserInput', 'access'],
+      ['ftpPassword', '#ftpPasswordInput', 'access'],
     ];
     for (let i = 0; i < order.length; i++) {
       if (errs[order[i][0]]) {
@@ -726,8 +757,6 @@
     if (statScope) { statScope.textContent = scopeText; statScope.title = scopeText; }
     const statPw = $('#statPassword');
     if (statPw) statPw.textContent = shownCfg.password ? '已启用（示例）' : '未启用（示例）';
-    const uptime = $('#statUptime');
-    if (uptime) uptime.textContent = running ? status.uptime_sec + ' 秒' : '—';
 
     const live = $('#qrLive');
     const liveText = $('#qrLiveText');
@@ -1252,6 +1281,53 @@
     }
   }
 
+  function renderFtpAuthUi(errs) {
+    const toggle = $('#ftpAuthEnabled');
+    if (!toggle) return;
+    const ftpOn = !!draft.protocols.ftp;
+    const enabled = !!draft.ftp_user.trim();
+    toggle.checked = enabled;
+    toggle.disabled = !!busy || !ftpOn;
+
+    const fields = $('#ftpAuthFields');
+    if (fields) fields.hidden = !enabled;
+    const user = $('#ftpUserInput');
+    const pw = $('#ftpPasswordInput');
+    if (document.activeElement !== user) user.value = draft.ftp_user;
+    if (document.activeElement !== pw) pw.value = draft.ftp_password;
+    user.disabled = !enabled || !!busy;
+    pw.disabled = !enabled || !!busy;
+    pw.type = ftpPwVisible ? 'text' : 'password';
+    user.classList.toggle('is-invalid', !!errs.ftpUser);
+    pw.classList.toggle('is-invalid', !!errs.ftpPassword);
+
+    const eye = $('#btnToggleFtpPw');
+    const gen = $('#btnGenFtpPw');
+    eye.disabled = !enabled || !!busy;
+    gen.disabled = !enabled || !!busy;
+    setIcon(eye.querySelector('use'), ftpPwVisible ? 'i-eye-off' : 'i-eye');
+    eye.title = ftpPwVisible ? '隐藏 FTP 密码' : '显示 FTP 密码';
+
+    const ue = $('#ftpUserError');
+    const pe = $('#ftpPasswordError');
+    ue.hidden = !errs.ftpUser;
+    ue.textContent = errs.ftpUser || '';
+    pe.hidden = !errs.ftpPassword;
+    pe.textContent = errs.ftpPassword || '';
+
+    const hint = $('#ftpHint');
+    hint.className = 'field-hint';
+    if (!ftpOn) hint.textContent = '请先在「协议与端口」里启用 FTP 文件传输。';
+    else if (!enabled) hint.textContent = '未启用：FTP 沿用访问密码账号 share；未设密码时为 anonymous / k。';
+    else if (errs.ftpUser || errs.ftpPassword) hint.textContent = '请填好账号密码后再应用配置。';
+    else {
+      hint.className = 'field-hint is-ok';
+      hint.textContent = 'FTP 客户端用「' + draft.ftp_user.trim() + '」和上面的密码登录；网页 / WebDAV 也会要求账号密码（示例）。';
+    }
+    const note = $('#ftpAuthNote');
+    if (note) note.hidden = !ftpOn;
+  }
+
   function renderSummaryMode() {
     const el = $('#summaryModeText');
     if (!el || !draft || !status) return;
@@ -1371,8 +1447,13 @@
     renderPortsUi(errs);
     renderPermsUi(errs);
     renderPasswordUi(errs);
+    renderFtpAuthUi(errs);
     renderSummaryMode();
     renderConnectUi();
+    renderNavShares();
+    renderMcpUi();
+    renderMounts();
+    renderMountEnv();
     renderLogs(false);
   }
 
@@ -1547,6 +1628,29 @@
     toast('已生成新的随机密码', 'success', 2200);
   }
 
+  function onFtpAuthEnabled(checked) {
+    if (!draft) return;
+    if (checked) {
+      draft.ftp_user = draft.ftp_user.trim() || 'ftpuser';
+      draft.ftp_password = genPassword(16);
+      ftpPwVisible = true;
+      toast('已生成 FTP 账号与随机密码（仅浏览器内存）', 'info', 2600);
+    } else {
+      draft.ftp_user = '';
+      draft.ftp_password = '';
+      ftpPwVisible = false;
+    }
+    onDraftChanged();
+  }
+
+  function onGenFtpPw() {
+    if (!draft) return;
+    draft.ftp_password = genPassword(16);
+    ftpPwVisible = true;
+    onDraftChanged();
+    toast('已生成新的 FTP 随机密码（仅浏览器内存）', 'success', 2200);
+  }
+
   function addShare() {
     if (!draft || busy) return;
     if (draft.shares.length >= MAX_SHARES) return;
@@ -1678,6 +1782,7 @@
     if (changed || force) {
       try { window.scrollTo(0, 0); } catch (err) { /* ignore */ }
     }
+    renderNavShares();
   }
 
   function onNavClick(e, id) {
@@ -1698,6 +1803,344 @@
     const m = $('#modal');
     if (m) m.hidden = true;
   }
+
+  // ---------------------------------------------------------------- v3: 侧栏服务列表 / 挂载 / MCP（内存演示）
+
+  function renderNavShares() {
+    const box = $('#navShares');
+    if (!box || !draft) return;
+    const active = new Map((status && Array.isArray(status.shares) ? status.shares : []).map((x) => [x.id, x]));
+    const prot = draft.protocols || {};
+    const webOn = prot.http || prot.https || prot.webdav || prot.ftp || prot.tftp;
+    const smbOn = !!prot.smb;
+    box.innerHTML = '';
+    if (!draft.shares.length) {
+      const empty = document.createElement('p');
+      empty.className = 'nav-empty';
+      empty.textContent = '还没有共享连接，点下方「新建连接」创建。';
+      box.appendChild(empty);
+      return;
+    }
+    draft.shares.forEach(function (sh) {
+      const st = active.get(sh.id) || {};
+      const methods = [];
+      if (sh.web && webOn) methods.push('网页');
+      if (sh.smb && smbOn) methods.push('SMB');
+      const on = sh.enabled && (st.web_active || st.smb_active);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'nav-share-item' + (activeSection === 'share' && highlightShareId === sh.id ? ' is-active' : '');
+      btn.dataset.shareId = sh.id;
+      btn.innerHTML =
+        '<span class="nav-share-dot' + (on ? ' is-on' : '') + '" aria-hidden="true"></span>' +
+        '<span class="nav-share-body">' +
+          '<span class="nav-share-name"></span>' +
+          '<span class="nav-share-meta"></span>' +
+        '</span>';
+      btn.querySelector('.nav-share-name').textContent = folderTitle(sh.folder);
+      btn.querySelector('.nav-share-meta').textContent =
+        (sh.enabled ? '已启用' : '已停用') + (methods.length ? ' · ' + methods.join('+') : ' · 未选方式');
+      btn.addEventListener('click', function () {
+        highlightShareId = sh.id;
+        setActiveSection('share', true);
+        const card = document.querySelector('.share-item[data-share-id="' + sh.id + '"]');
+        if (card) {
+          card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          card.classList.add('is-flash');
+          setTimeout(function () { card.classList.remove('is-flash'); }, 1600);
+        }
+      });
+      box.appendChild(btn);
+    });
+    const label = $('#navServiceLabel');
+    if (label) label.textContent = '服务列表（' + draft.shares.length + '）';
+  }
+
+  // ---- 内存挂载模型
+  let mountsMem = [];
+  let highlightShareId = null;
+  const MOUNT_TYPE_NAMES = { webdav: 'WebDAV', ftp: 'FTP', sftp: 'SFTP', smb: 'SMB' };
+
+  function nextDriveMem() {
+    const used = new Set(mountsMem.map((m) => m.drive));
+    for (const ch of 'DEFGHIJKLMNOPQRSTUVWXYZ') {
+      if (!used.has(ch)) return ch;
+    }
+    return '';
+  }
+
+  function renderMounts() {
+    const list = $('#mountList');
+    const empty = $('#mountEmptyHint');
+    if (!list) return;
+    if (empty) empty.hidden = mountsMem.length > 0;
+    list.innerHTML = '';
+    mountsMem.forEach(function (m) {
+      const card = document.createElement('div');
+      card.className = 'mount-card' + (m.mounted ? ' is-mounted' : '');
+      card.innerHTML =
+        '<span class="mount-icon"><svg class="icon"><use href="#i-drive"/></svg></span>' +
+        '<div class="mount-body">' +
+          '<div class="mount-title"><span class="mount-drive-chip"></span><b class="mount-name"></b></div>' +
+          '<span class="mount-target mono"></span>' +
+        '</div>' +
+        '<span class="mount-state"></span>' +
+        '<button type="button" class="btn btn-soft btn-sm" data-mount-action="toggle"></button>' +
+        '<button type="button" class="icon-btn" data-mount-action="remove" title="删除挂载" aria-label="删除挂载"><svg class="icon"><use href="#i-trash"/></svg></button>';
+      card.querySelector('.mount-drive-chip').textContent = (m.drive || '?') + ':';
+      card.querySelector('.mount-name').textContent = m.name || (MOUNT_TYPE_NAMES[m.type] || m.type);
+      card.querySelector('.mount-target').textContent = (MOUNT_TYPE_NAMES[m.type] || m.type) + ' · ' + m.target;
+      const state = card.querySelector('.mount-state');
+      state.textContent = m.mounted ? '已挂载（演示）' : '未挂载';
+      state.classList.toggle('is-on', !!m.mounted);
+      card.querySelector('[data-mount-action="toggle"]').textContent = m.mounted ? '卸载' : '挂载';
+      card.querySelector('[data-mount-action="toggle"]').addEventListener('click', function () {
+        m.mounted = !m.mounted;
+        logLine('挂载演示：' + m.drive + ': ' + (m.mounted ? '已挂载' : '已卸载') + ' → ' + m.target);
+        toast('（演示）盘符 ' + m.drive + ': 已' + (m.mounted ? '挂载' : '卸载'), m.mounted ? 'success' : 'info', 2600);
+        renderMounts();
+      });
+      card.querySelector('[data-mount-action="remove"]').addEventListener('click', function () {
+        mountsMem = mountsMem.filter((x) => x.id !== m.id);
+        logLine('挂载演示：已删除 ' + m.drive + ': ' + m.target);
+        renderMounts();
+      });
+      list.appendChild(card);
+    });
+  }
+
+  function renderMountEnv() {
+    const used = new Set(mountsMem.map((m) => m.drive));
+    let free = '';
+    for (const ch of 'DEFGHIJKLMNOPQRSTUVWXYZ') {
+      if (!used.has(ch)) { free = ch; break; }
+    }
+    const el = $('#mountFreeDrive');
+    if (el) el.textContent = free ? free + ':' : '无';
+  }
+
+  // ---- MCP 演示
+  const MCP_DEMO_PORT = 39250;
+  const MCP_DEMO_TOKEN = 'demo-' + Math.random().toString(36).slice(2, 10) + '-' + Math.random().toString(36).slice(2, 10);
+
+  function renderMcpUi() {
+    if (!draft) return;
+    const mcp = draft.mcp || normalizeMcp(null);
+    const en = $('#mcpEnabled');
+    const lan = $('#mcpAllowLan');
+    const ov = $('#mcpAllowOverlay');
+    if (en) en.checked = !!mcp.enabled;
+    if (lan) lan.checked = !!mcp.allow_lan;
+    if (ov) ov.checked = !!mcp.allow_overlay;
+    const urlsBox = $('#mcpUrls');
+    if (urlsBox) {
+      urlsBox.innerHTML = '';
+      if (!mcp.enabled) {
+        const p = document.createElement('p');
+        p.className = 'field-hint';
+        p.textContent = 'MCP 服务已关闭（演示开关）。';
+        urlsBox.appendChild(p);
+      } else {
+        const urls = ['http://127.0.0.1:' + MCP_DEMO_PORT + '/mcp'];
+        const tags = ['本机'];
+        DEMO_NET.adapters.forEach(function (a) {
+          if (a.kind === 'lan' && !mcp.allow_lan) return;
+          if (a.kind === 'overlay' && !mcp.allow_overlay) return;
+          urls.push('http://' + a.ip + ':' + MCP_DEMO_PORT + '/mcp');
+          tags.push((a.kind === 'lan' ? '局域网（示例）' : '组网（示例）'));
+        });
+        urls.forEach(function (u, idx) {
+          const row = document.createElement('div');
+          row.className = 'mcp-url-row';
+          const tag = document.createElement('span');
+          tag.className = 'mcp-url-tag';
+          tag.textContent = tags[idx];
+          const code = document.createElement('code');
+          code.textContent = u;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'icon-btn';
+          btn.title = '复制地址';
+          btn.innerHTML = '<svg class="icon"><use href="#i-copy"/></svg>';
+          btn.addEventListener('click', function () { copyText(u, '已复制示例 MCP 地址'); });
+          row.appendChild(tag);
+          row.appendChild(code);
+          row.appendChild(btn);
+          urlsBox.appendChild(row);
+        });
+      }
+    }
+    const tokenEl = $('#mcpToken');
+    if (tokenEl) tokenEl.textContent = MCP_DEMO_TOKEN.slice(0, 8) + '…' + MCP_DEMO_TOKEN.slice(-6);
+    const ex = $('#mcpExample');
+    if (ex) {
+      const cfg = {
+        mcpServers: {
+          copyparty: {
+            url: 'http://127.0.0.1:' + MCP_DEMO_PORT + '/mcp',
+            headers: { Authorization: 'Bearer <在桌面版「MCP 与远程」页复制真实令牌>' },
+          },
+        },
+      };
+      ex.textContent = JSON.stringify(cfg, null, 2);
+    }
+  }
+
+  function buildMcpJsonDemo() {
+    return {
+      mcpServers: {
+        copyparty: {
+          url: 'http://127.0.0.1:' + MCP_DEMO_PORT + '/mcp',
+          headers: { Authorization: 'Bearer ' + MCP_DEMO_TOKEN },
+        },
+      },
+    };
+  }
+
+  // ---- 新建配置向导
+  function openWizard(id) {
+    const m = document.getElementById(id);
+    if (m) m.hidden = false;
+  }
+
+  function closeWizard(id) {
+    const m = document.getElementById(id);
+    if (m) m.hidden = true;
+  }
+
+  function saveNewShareWizard() {
+    if (!draft) return;
+    const folderEl = $('#wizShareFolder');
+    const hint = $('#wizShareFolderHint');
+    const folder = (folderEl.value || '').trim();
+    if (!folder) {
+      hint.textContent = '请填写要共享的文件夹路径';
+      hint.classList.add('is-error');
+      folderEl.focus();
+      return;
+    }
+    const fkey = folder.replace(/[\\/]+/g, '\\').replace(/\\+$/, '').toLowerCase();
+    if (draft.shares.some(function (sh) {
+      return String(sh.folder || '').trim().replace(/[\\/]+/g, '\\').replace(/\\+$/, '').toLowerCase() === fkey;
+    })) {
+      hint.textContent = '这个文件夹已经在共享列表里了';
+      hint.classList.add('is-error');
+      folderEl.focus();
+      return;
+    }
+    hint.classList.remove('is-error');
+    hint.textContent = '支持磁盘根目录（如 D:\\）';
+    const web = $('#wizShareWeb').checked;
+    const smb = $('#wizShareSmb').checked;
+    const methodHint = $('#wizShareMethodHint');
+    if (!web && !smb) {
+      methodHint.textContent = '至少选择一种共享方式';
+      methodHint.classList.add('is-error');
+      return;
+    }
+    methodHint.classList.remove('is-error');
+    methodHint.textContent = '';
+    const perms = $$('#wizPermRow input').filter((i) => i.checked).map((i) => i.value);
+    if (!perms.length) {
+      toast('请至少选择一项权限', 'warn', 2600);
+      return;
+    }
+    const taken = new Set(draft.shares.map((x) => x.id));
+    const item = normalizeShare({ folder: folder, enabled: true, permissions: perms, web: web, smb: smb, smb_name: ($('#wizShareSmbName').value || '').trim(), smb_anonymous: $('#wizShareAnon').checked }, taken);
+    draft.shares.push(item);
+    closeWizard('modalNewShare');
+    folderEl.value = '';
+    $('#wizShareSmbName').value = '';
+    $('#wizShareAnon').checked = false;
+    $('#wizShareWeb').checked = true;
+    $('#wizShareSmb').checked = false;
+    $$('#wizPermRow input').forEach(function (i) { i.checked = i.value === 'r' || i.value === 'w'; });
+    highlightShareId = item.id;
+    status = buildStatus(draft, draft.share_enabled && status && status.running);
+    dirty = computeDirty();
+    logLine('新建连接（内存演示）：' + folder + ' · ' + (web ? '网页/WebDAV' : '') + (web && smb ? ' + ' : '') + (smb ? 'SMB' : ''));
+    toast('新连接已创建（仅保存在浏览器内存中）', 'success', 3000);
+    setActiveSection('share', true);
+    renderAll();
+  }
+
+  function saveNewMountWizard() {
+    const mtype = $('#wizMountType').value || 'webdav';
+    const target = ($('#wizMountTarget').value || '').trim();
+    if (!target) {
+      toast('请填写挂载地址', 'warn', 2600);
+      $('#wizMountTarget').focus();
+      return;
+    }
+    const drive = ($('#wizMountDrive').value || '') || nextDriveMem();
+    if (!drive) {
+      toast('没有空闲盘符可用了（D–Z 全部被占用）', 'warn', 2600);
+      return;
+    }
+    const used = new Set(mountsMem.map((m) => m.drive));
+    if (used.has(drive)) {
+      toast('盘符 ' + drive + ': 已被其他挂载使用', 'warn', 2600);
+      return;
+    }
+    closeWizard('modalNewMount');
+    mountsMem.push({
+      id: 'm' + Math.random().toString(36).slice(2, 10),
+      type: mtype,
+      target: target,
+      user: ($('#wizMountUser').value || '').trim(),
+      hasPw: !!$('#wizMountPassword').value,
+      drive: drive,
+      name: ($('#wizMountName').value || '').trim() || (MOUNT_TYPE_NAMES[mtype] || mtype) + ' ' + drive + ':',
+      mounted: true,
+    });
+    $('#wizMountPassword').value = '';
+    $('#wizMountTarget').value = '';
+    logLine('新建挂载（内存演示）：' + drive + ': ← ' + (MOUNT_TYPE_NAMES[mtype] || mtype) + ' ' + target);
+    toast('（演示）盘符 ' + drive + ': 挂载成功。真实挂载请使用 Windows 桌面版', 'success', 4200);
+    setActiveSection('mounts', true);
+    renderMounts();
+    renderMountEnv();
+  }
+
+  function renderWizardMountEnv() {
+    renderMountEnv();
+    const sel = $('#wizMountDrive');
+    if (sel && !sel.options.length) {
+      const frag = document.createDocumentFragment();
+      const auto = document.createElement('option');
+      auto.value = '';
+      auto.textContent = '自动分配空闲盘符';
+      frag.appendChild(auto);
+      'DEFGHIJKLMNOPQRSTUVWXYZ'.split('').forEach(function (ch) {
+        const o = document.createElement('option');
+        o.value = ch;
+        o.textContent = ch + ': 盘';
+        frag.appendChild(o);
+      });
+      sel.innerHTML = '';
+      sel.appendChild(frag);
+    }
+    const mtype = ($('#wizMountType') || {}).value || 'webdav';
+    const target = $('#wizMountTarget');
+    if (target) target.placeholder = mtype === 'smb'
+      ? '\\\\198.51.100.34\\Media'
+      : (mtype === 'webdav' ? 'http://198.51.100.34:3923/Media/' : (mtype === 'ftp' ? '198.51.100.34 或 ftp://198.51.100.34' : '198.51.100.34 或 sftp://198.51.100.34'));
+    const hint = $('#wizMountTargetHint');
+    if (hint) {
+      hint.textContent = mtype === 'smb'
+        ? '格式 \\主机\\共享名；端口固定 445'
+        : (mtype === 'webdav' ? '填完整 URL（含端口与子目录）' : '填 主机 或 主机:端口');
+    }
+    const envRow = $('#wizWinfspRow');
+    if (envRow) envRow.hidden = mtype === 'smb';
+    const envHint = $('#wizMountEnvHint');
+    if (envHint) {
+      envHint.textContent = mtype === 'smb'
+        ? 'SMB 挂载使用 Windows 原生能力，账号留空时使用当前 Windows 登录身份。'
+        : '桌面版会在 WinFsp 未安装时提示一键安装。';
+    }
+  }
+
 
   // ---------------------------------------------------------------- 事件绑定
 
@@ -1791,6 +2234,25 @@
     });
     $('#btnGenPw').addEventListener('click', onGenPw);
 
+    // FTP 独立账号（仅内存状态）
+    $('#ftpAuthEnabled').addEventListener('change', function (e) { onFtpAuthEnabled(e.target.checked); });
+    $('#ftpUserInput').addEventListener('input', function (e) {
+      if (!draft) return;
+      draft.ftp_user = e.target.value;
+      onDraftChanged();
+    });
+    $('#ftpPasswordInput').addEventListener('input', function (e) {
+      if (!draft) return;
+      draft.ftp_password = e.target.value;
+      onDraftChanged();
+    });
+    $('#btnToggleFtpPw').addEventListener('click', function () {
+      ftpPwVisible = !ftpPwVisible;
+      $('#ftpPasswordInput').type = ftpPwVisible ? 'text' : 'password';
+      setIcon($('#btnToggleFtpPw').querySelector('use'), ftpPwVisible ? 'i-eye-off' : 'i-eye');
+    });
+    $('#btnGenFtpPw').addEventListener('click', onGenFtpPw);
+
     $('#btnCopyInfo').addEventListener('click', function () {
       if (status && status.share_info) copyText(status.share_info, '已复制示例分享信息');
     });
@@ -1821,7 +2283,48 @@
       closeModal();
     });
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') closeModal();
+      if (e.key === 'Escape') { closeModal(); closeWizard('modalNewShare'); closeWizard('modalNewMount'); }
+    });
+
+    // 新建配置向导
+    const navNewShare = $('#btnNavNewShare');
+    if (navNewShare) navNewShare.addEventListener('click', function () {
+      const hint = $('#wizShareFolderHint');
+      if (hint) { hint.classList.remove('is-error'); hint.textContent = '支持磁盘根目录（如 D:\\）'; }
+      const mh = $('#wizShareMethodHint');
+      if (mh) { mh.classList.remove('is-error'); mh.textContent = ''; }
+      openWizard('modalNewShare');
+    });
+    const navNewMount = $('#btnNavNewMount');
+    if (navNewMount) navNewMount.addEventListener('click', function () { renderWizardMountEnv(); openWizard('modalNewMount'); });
+    const mountTop = $('#btnNewMountTop');
+    if (mountTop) mountTop.addEventListener('click', function () { renderWizardMountEnv(); openWizard('modalNewMount'); });
+    $$('[data-close-wizard]').forEach(function (el) {
+      el.addEventListener('click', function () { closeWizard(el.dataset.closeWizard); });
+    });
+    const btnWizShareSave = $('#btnWizShareSave');
+    if (btnWizShareSave) btnWizShareSave.addEventListener('click', saveNewShareWizard);
+    const btnWizMountSave = $('#btnWizMountSave');
+    if (btnWizMountSave) btnWizMountSave.addEventListener('click', saveNewMountWizard);
+    const wizType = $('#wizMountType');
+    if (wizType) wizType.addEventListener('change', renderWizardMountEnv);
+    const btnInstall = $('#btnInstallWinfsp');
+    if (btnInstall) btnInstall.addEventListener('click', function () {
+      toast('（演示）桌面版会在此一键安装 WinFsp 驱动；在线版不进行任何安装', 'info', 3200);
+    });
+
+    // MCP 演示开关
+    const mcpEnabled = $('#mcpEnabled');
+    const mcpLan = $('#mcpAllowLan');
+    const mcpOverlay = $('#mcpAllowOverlay');
+    if (mcpEnabled) mcpEnabled.addEventListener('change', function (e) { if (draft) { draft.mcp.enabled = e.target.checked; onDraftChanged(); } });
+    if (mcpLan) mcpLan.addEventListener('change', function (e) { if (draft) { draft.mcp.allow_lan = e.target.checked; onDraftChanged(); } });
+    if (mcpOverlay) mcpOverlay.addEventListener('change', function (e) { if (draft) { draft.mcp.allow_overlay = e.target.checked; onDraftChanged(); } });
+    const btnCopyToken = $('#btnCopyMcpToken');
+    if (btnCopyToken) btnCopyToken.addEventListener('click', function () { copyText(MCP_DEMO_TOKEN, '已复制演示令牌（仅内存）'); });
+    const btnCopyMcpJson = $('#btnCopyMcpJson');
+    if (btnCopyMcpJson) btnCopyMcpJson.addEventListener('click', function () {
+      copyText(JSON.stringify(buildMcpJsonDemo(), null, 2), '已复制 MCP JSON（演示令牌，仅内存）');
     });
   }
 

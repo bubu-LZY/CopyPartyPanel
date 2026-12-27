@@ -61,6 +61,7 @@ FTP_RANGE = "12000-12099"
 FTP_PASSIVE_START = 12000
 FTP_PASSIVE_END = 12099
 FTP_USERNAME = "share"
+FTP_CUSTOM_USER_RE = re.compile(r"^[A-Za-z0-9._@-]{1,64}$")
 FIREWALL_RULE = "CopyParty Panel (copyparty.exe)"
 
 PROTOCOL_KEYS = ("http", "https", "webdav", "ftp", "tftp", "smb")
@@ -96,6 +97,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "protocols": {"http": True, "https": True, "webdav": True, "ftp": False, "tftp": False, "smb": False},
     "ports": {"web": 3923, "ftp": 3921, "tftp": 3969},
     "password": "",
+    "ftp_user": "",
+    "ftp_password": "",
+    "mcp": {"enabled": True, "allow_lan": True, "allow_overlay": True},
     "shares": [],
     "share_enabled": True,
 }
@@ -352,8 +356,19 @@ def _coerce_saved(raw: Any) -> dict[str, Any]:
                 pass
     if isinstance(raw.get("password"), str):
         cfg["password"] = raw["password"]
+    fu = raw.get("ftp_user")
+    if isinstance(fu, str) and FTP_CUSTOM_USER_RE.match(fu.strip()) and fu.strip().lower() not in (FTP_USERNAME, "anonymous"):
+        cfg["ftp_user"] = fu.strip()
+        fp = raw.get("ftp_password")
+        if isinstance(fp, str) and fp and all(ord(c) >= 32 and ord(c) != 127 for c in fp) and len(fp) <= 128:
+            cfg["ftp_password"] = fp
     if isinstance(raw.get("share_enabled"), bool):
         cfg["share_enabled"] = raw["share_enabled"]
+    mcp_raw = raw.get("mcp")
+    if isinstance(mcp_raw, dict):
+        for _k in ("enabled", "allow_lan", "allow_overlay"):
+            if isinstance(mcp_raw.get(_k), bool):
+                cfg["mcp"][_k] = mcp_raw[_k]
 
     used_ids: set[str] = set()
     used_names: set[str] = set()
@@ -417,6 +432,8 @@ def _coerce_saved(raw: Any) -> dict[str, Any]:
         )
         if sh:
             shares.append(sh)
+    if cfg["ftp_user"] and not cfg["ftp_password"]:
+        cfg["ftp_user"] = ""
     cfg["shares"] = shares
     return cfg
 
@@ -544,6 +561,47 @@ def validate_config(raw: Any, net: dict[str, Any] | None = None, manager_port: i
         if len(password) < 4:
             raise UserError("访问密码至少需要 4 个字符", "password_short")
     cfg["password"] = password
+
+    # ---- FTP-only account (configured in the panel; does not need a Windows user)
+    ftp_user = raw.get("ftp_user", "")
+    if ftp_user is None:
+        ftp_user = ""
+    if not isinstance(ftp_user, str):
+        raise UserError("FTP 用户名格式不正确", "bad_ftp_user")
+    ftp_user = ftp_user.strip()
+    if ftp_user:
+        if not FTP_CUSTOM_USER_RE.match(ftp_user):
+            raise UserError("FTP 用户名只能包含字母、数字、点、下划线、@ 和连字符，且不超过 64 个字符", "bad_ftp_user")
+        if ftp_user.lower() in (FTP_USERNAME, "anonymous"):
+            raise UserError(f"FTP 用户名不能使用保留名称 {FTP_USERNAME} 或 anonymous，请换一个", "bad_ftp_user")
+    ftp_password = raw.get("ftp_password", "")
+    if ftp_password is None:
+        ftp_password = ""
+    if not isinstance(ftp_password, str):
+        raise UserError("FTP 密码格式不正确", "bad_ftp_password")
+    ftp_password = ftp_password.strip()
+    if ftp_user:
+        if not ftp_password:
+            raise UserError("启用 FTP 独立账号时，请填写 FTP 密码（或点击「随机生成」）", "ftp_password_empty")
+        if any(ord(c) < 32 or ord(c) == 127 for c in ftp_password):
+            raise UserError("FTP 密码不能包含换行或控制字符", "bad_ftp_password")
+        if len(ftp_password) < 4:
+            raise UserError("FTP 密码至少需要 4 个字符", "ftp_password_short")
+        if len(ftp_password) > 128:
+            raise UserError("FTP 密码过长（最多 128 个字符）", "bad_ftp_password")
+    else:
+        ftp_password = ""
+    cfg["ftp_user"] = ftp_user
+    cfg["ftp_password"] = ftp_password
+
+    # ---- MCP (agent remote control)
+    mcp_raw = raw.get("mcp")
+    mcp = copy.deepcopy(cfg["mcp"])
+    if isinstance(mcp_raw, dict):
+        for key in ("enabled", "allow_lan", "allow_overlay"):
+            if isinstance(mcp_raw.get(key), bool):
+                mcp[key] = mcp_raw[key]
+    cfg["mcp"] = mcp
 
     # ---- shared folders (v2 list; falls back to the legacy single-folder fields)
     shares_raw = raw.get("shares")
@@ -683,6 +741,33 @@ def _tftp_open(ip: str, port: int, timeout: float = 0.5) -> bool:
         s.close()
 
 
+def ftp_accounts(cfg: dict[str, Any]) -> list[tuple[str, str]]:
+    """Accounts registered with copyparty: web-password account + optional FTP-only account.
+
+    The FTP-only account is created entirely from the panel config; no Windows user
+    account (and no manual copyparty config file) is required.
+    """
+    out: list[tuple[str, str]] = []
+    if cfg.get("password"):
+        out.append((FTP_USERNAME, cfg["password"]))
+    fu = str(cfg.get("ftp_user") or "").strip()
+    fp = str(cfg.get("ftp_password") or "")
+    if fu and fp and cfg["protocols"]["ftp"]:
+        out.append((fu, fp))
+    return out
+
+
+def ftp_credentials(cfg: dict[str, Any]) -> tuple[str, str, str]:
+    """(username, password, label) that an FTP client should use."""
+    fu = str(cfg.get("ftp_user") or "").strip()
+    fp = str(cfg.get("ftp_password") or "")
+    if fu and fp and cfg["protocols"]["ftp"]:
+        return fu, fp, "面板自定义账号"
+    if cfg.get("password"):
+        return FTP_USERNAME, cfg["password"], "访问密码账号"
+    return "anonymous", "k", "匿名"
+
+
 def build_args(cfg: dict[str, Any], bind_ips: list[str], cert_files: tuple[str, str] | None, internal_web_port: int | None) -> list[str]:
     exe = copyparty_exe()
     if exe is None:
@@ -719,13 +804,21 @@ def build_args(cfg: dict[str, Any], bind_ips: list[str], cert_files: tuple[str, 
 
     # one volume per web folder: "-v SRC:MOUNT:FLAGS". A single folder is mounted
     # at the URL root (empty MOUNT); several folders each get a unique MOUNT name.
+    accounts = ftp_accounts(cfg)
+    # "rw" grants permissions to everyone ("*"); "rw,u1,u2" restricts the volume
+    # to the named accounts, so an FTP login is required once an account exists.
+    grant_users = ",".join(u for u, _ in accounts)
     for sh, mnt in mounts:
         spec = perm_string(sh["permissions"])
-        if cfg["password"]:
-            spec += f",{FTP_USERNAME}"
+        if grant_users:
+            spec += "," + grant_users
         args += ["-v", f"{copyparty_volume_src(sh['folder'])}:{mnt}:{spec}"]
-    if cfg["password"]:
-        args += ["-a", f"{FTP_USERNAME}:{cfg['password']}"]
+    for user, passwd in accounts:
+        args += ["-a", f"{user}:{passwd}"]
+    if cfg.get("ftp_user") and prot["ftp"]:
+        # Require USER+PASS pairs (copyparty otherwise ignores USER and only
+        # looks at the password), so the panel-defined FTP account is real.
+        args.append("--usernames")
 
     hist = hist_dir()
     hist.mkdir(parents=True, exist_ok=True)
@@ -852,7 +945,7 @@ def build_endpoints(
                     "label": "FTP 文件传输" + label_sfx,
                     "badge": "FTP",
                     "url": f"ftp://{ip}:{cfg['ports']['ftp']}/",
-                    "desc": desc_sfx + f"FTP 客户端连接，被动端口 {FTP_RANGE}",
+                    "desc": desc_sfx + f"FTP 客户端连接，被动端口 {FTP_RANGE}；登录账号 {ftp_credentials(cfg)[0]}",
                     "qr": True,
                 }
             )
@@ -1010,13 +1103,21 @@ def build_share_info(cfg: dict[str, Any], runtime: dict[str, Any], endpoints: li
             lines.append("SMB 登录：其余 SMB 共享使用本机 Windows 账户的用户名和密码（不是下面的访问密码）；iPad/手机连接时选择“注册用户”")
         lines.append("SMB 提示：同一组网（Tailscale、ZeroTier 等）内的设备可用对应的组网地址访问 SMB")
     if cfg["password"]:
-        extra = f"（FTP 登录用户名：{FTP_USERNAME}）" if (use_web and prot["ftp"]) else ""
         smb_note = "；SMB 不使用此密码" if smb_eps else ""
-        lines.append(f"访问密码：{cfg['password']}{extra}{smb_note}")
+        lines.append(f"访问密码：{cfg['password']}{smb_note}")
     else:
         lines.append("访问密码：无")
-        if use_web and prot["ftp"]:
-            lines.append("FTP 登录：用户名 anonymous，密码 k（无需密码的 FTP 客户端可留空）")
+    if use_web and prot["ftp"]:
+        user, passwd, label = ftp_credentials(cfg)
+        lines.append(f"FTP 登录（{label}）：用户名 {user}，密码 {passwd}")
+        if label == "匿名":
+            lines.append("FTP 匿名说明：无需密码的 FTP 客户端可留空密码；这是 copyparty 的匿名约定，不需要创建 Windows 账户")
+        if label == "面板自定义账号":
+            lines.append("FTP 账号说明：此账号在面板中直接配置，不需要在 Windows 里新建用户；启用后网页/WebDAV 登录同样需要账号密码")
+            if cfg["password"]:
+                lines.append(f"网页登录：用户名 {FTP_USERNAME}，密码填 {FTP_USERNAME}:{cfg['password']}（也可用上面的 FTP 账号）")
+            else:
+                lines.append(f"网页登录：可用 FTP 账号 {user}:{passwd}")
     if prot["https"] and use_web:
         lines.append("提示：HTTPS 使用本机自签名证书，浏览器提示“不安全”时请选择“继续访问”。")
     return "\r\n".join(lines)
@@ -1048,6 +1149,11 @@ class Backend:
         self._active_endpoints: list[dict[str, Any]] = []
         self._smb_active = False
         self.config: dict[str, Any] = _blank_config()
+        self.mcp_server: Any = None
+        self.mcp_reload_cb: Callable[[], None] | None = None
+        from app.mount import MountManager
+
+        self.mounts = MountManager()
         self.data_dir = data_dir()
         self.first_run = False
 
@@ -1511,6 +1617,8 @@ class Backend:
     def apply_config(self, raw: dict[str, Any]) -> dict[str, Any]:
         with self._op_lock:
             net = get_network(force=False, max_age=2.0)
+            with self._lock:
+                prev_mcp = copy.deepcopy((self.config.get("mcp") or {}))
             cfg = validate_config(raw, net=net, manager_port=self.server_port)
             try:
                 self._save_config(cfg)
@@ -1520,6 +1628,11 @@ class Backend:
                 self._start_service_sync()
             else:
                 self._stop_service_sync(notify=True)
+            if (cfg.get("mcp") or {}) != prev_mcp and self.mcp_reload_cb is not None:
+                try:
+                    self.mcp_reload_cb()
+                except Exception:
+                    LOG.exception("MCP reload after config change failed")
             return self.get_status()
 
     def set_service_enabled(self, enabled: bool) -> dict[str, Any]:
@@ -1682,6 +1795,7 @@ class Backend:
             "endpoints": endpoints,
             "qr_endpoints": qr_endpoints,
             "share_info": share_info,
+            "mcp": self.mcp_server.describe() if self.mcp_server is not None else {"enabled": bool((cfg.get("mcp") or {}).get("enabled", True)), "port": 0, "urls": [], "skipped": []},
             "permission_summary": permission_summary(cfg),
             "pid": pid,
             "started_at": started_at,
@@ -1690,6 +1804,26 @@ class Backend:
             "presets": PERM_PRESETS,
             "permission_meta": PERMISSION_META,
         }
+
+    def get_mounts(self) -> dict[str, Any]:
+        return {"ok": True, "mounts": self.mounts.list(), "meta": self.mounts.meta()}
+
+    def mount_action(self, payload: dict[str, Any]) -> dict[str, Any]:
+        action = str(payload.get("action") or "")
+        if action == "create":
+            return self.mounts.create(payload)
+        if action == "update":
+            return self.mounts.update(str(payload.get("id") or ""), payload)
+        if action == "remove":
+            return self.mounts.remove(str(payload.get("id") or ""))
+        if action == "set_enabled":
+            return self.mounts.set_enabled(str(payload.get("id") or ""), bool(payload.get("enabled")))
+        if action == "install_winfsp":
+            from app.mount import install_winfsp
+
+            ok, msg = install_winfsp()
+            return {"ok": ok, "message": msg, "meta": self.mounts.meta()}
+        raise UserError("未知的挂载操作", "bad_mount_action")
 
     def get_network_payload(self, force: bool = False) -> dict[str, Any]:
         net = get_network(force=force, max_age=0.0 if force else 3.0)
@@ -1809,6 +1943,10 @@ class Backend:
         if self._shutting_down:
             return
         self._shutting_down = True
+        try:
+            self.mounts.unmount_all()
+        except Exception:
+            LOG.exception("error while unmounting drives during shutdown")
         try:
             self._stop_service_sync(notify=False)
         except Exception:

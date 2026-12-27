@@ -9,7 +9,7 @@ ASSETS = os.path.join(ROOT, 'assets')
 
 datas = [(WEB, 'web'), (ASSETS, 'assets')]
 binaries = []
-hiddenimports = ['pystray._win32', 'app.smb_script']
+hiddenimports = ['pystray._win32', 'app.smb_script', 'app.mcp', 'app.mount']
 tmp_ret = collect_all('pystray')
 datas += tmp_ret[0]
 binaries += tmp_ret[1]

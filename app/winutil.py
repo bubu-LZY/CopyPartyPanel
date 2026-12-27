@@ -28,6 +28,7 @@ SMB_SHARE_NAME = "CopyParty"
 SMB_SHARE_DESC = "CopyParty 面板自动创建（由面板管理）"
 SMB_PORT = 445
 SMB_FIREWALL_RULE = "CopyParty Panel (SMB 445)"
+MCP_FIREWALL_RULE = "CopyParty Panel (MCP)"
 SMB_ANON_MARKER = "smb_anonymous.json"
 
 
@@ -423,6 +424,49 @@ def repair_firewall(rule_name: str, program: Path) -> tuple[bool, str]:
         return False, f"防火墙规则添加失败（退出码 {proc.returncode}）：{out or '未知错误'}"
     except Exception as exc:
         return False, f"防火墙规则设置失败：{exc}"
+
+
+def ensure_mcp_firewall(port: int) -> tuple[bool, str]:
+    """(Re)create an inbound TCP allow rule for the MCP port (any profile)."""
+    rule_name = MCP_FIREWALL_RULE
+    if not IS_WINDOWS:
+        return False, "仅支持 Windows 防火墙"
+    if not is_admin():
+        return False, "需要管理员权限才能修改 Windows 防火墙。请右键以管理员身份运行“CopyParty 面板”。"
+    netsh = shutil.which("netsh") or "netsh"
+    base = [netsh, "advfirewall", "firewall"]
+    try:
+        subprocess.run(
+            base + ["delete", "rule", f"name={rule_name}"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            creationflags=CREATE_NO_WINDOW,
+            timeout=30,
+        )
+        proc = subprocess.run(
+            base
+            + [
+                "add",
+                "rule",
+                f"name={rule_name}",
+                "dir=in",
+                "action=allow",
+                "protocol=tcp",
+                f"localport={int(port)}",
+                "enable=yes",
+                "profile=any",
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            creationflags=CREATE_NO_WINDOW,
+            timeout=30,
+        )
+        out = ((proc.stdout or b"") + (proc.stderr or b"")).decode("mbcs", errors="replace").strip()
+        if proc.returncode == 0:
+            return True, f"防火墙规则已生效：已放行 MCP 端口 {port}（TCP）。"
+        return False, f"MCP 防火墙规则添加失败（退出码 {proc.returncode}）：{out or '未知错误'}"
+    except Exception as exc:
+        return False, f"MCP 防火墙规则设置失败：{exc}"
 
 
 # The SMB helper script lives in app.smb_script (imported at the top).

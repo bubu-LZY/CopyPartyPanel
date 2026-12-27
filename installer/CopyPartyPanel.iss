@@ -8,6 +8,7 @@
 #define MyAppId "{{8E2D6F1C-3B5A-4C7E-9D1F-2A6B8C4E0F73}"
 #define FirewallRule "CopyParty Panel (copyparty.exe)"
 #define SmbFirewallRule "CopyParty Panel (SMB 445)"
+#define McpFirewallRule "CopyParty Panel (MCP)"
 #define AutostartTask "CopyPartyPanel"
 #define AutostartValue "CopyPartyPanel"
 
@@ -55,6 +56,7 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.i
 [Tasks]
 Name: "autostart"; Description: "登录 Windows 后在系统托盘自动运行（推荐）"; GroupDescription: "启动选项：";
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "winfsp"; Description: "安装 WinFsp 磁盘挂载驱动（用于将远程目录挂载为盘符）"; GroupDescription: "可选组件："; Flags: checkedonce
 
 [Files]
 Source: "..\dist\CopyPartyPanel\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -126,11 +128,31 @@ begin
     RegWriteStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', '{#AutostartValue}', '"' + ExePath + '" --autostart');
 end;
 
+function WinFspInstalled: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{commonpf32}\WinFsp\bin\winfsp-x64.dll')) or
+            FileExists(ExpandConstant('{commonpf}\WinFsp\bin\winfsp-x64.dll'));
+end;
+
+procedure InstallWinFsp;
+var
+  Msi, LogFile: String;
+begin
+  if not WizardIsTaskSelected('winfsp') then exit;
+  if WinFspInstalled then exit;
+  Msi := ExpandConstant('{app}\vendor\winfsp\winfsp-2.2.26323.msi');
+  if not FileExists(Msi) then exit;
+  LogFile := ExpandConstant('{tmp}\winfsp-install.log');
+  ExecHidden(ExpandConstant('{sys}\msiexec.exe'),
+    '/i "' + Msi + '" /qn /norestart /l*v "' + LogFile + '"');
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
     InstallFirewallRules;
+    InstallWinFsp;
     if WizardIsTaskSelected('autostart') then
       InstallAutostart;
   end;
@@ -158,6 +180,7 @@ begin
   Netsh := ExpandConstant('{sys}\netsh.exe');
   ExecHidden(Netsh, 'advfirewall firewall delete rule name="{#FirewallRule}"');
   ExecHidden(Netsh, 'advfirewall firewall delete rule name="{#SmbFirewallRule}"');
+  ExecHidden(Netsh, 'advfirewall firewall delete rule name="{#McpFirewallRule}"');
 
   // 清理开机自启动（计划任务 + 旧版 HKCU Run 值）
   ExecHidden(ExpandConstant('{sys}\schtasks.exe'), '/Delete /TN "{#AutostartTask}" /F');

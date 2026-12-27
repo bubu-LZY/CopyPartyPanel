@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 from app import APP_NAME, APP_VERSION
 from app.api import PanelServer
 from app.backend import Backend, UserError, ensure_default_folder
+from app.mcp import MCPServer
 from app.utils import (
     PANEL_PORT_RANGE,
     atomic_write_json,
@@ -156,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="store_true")
     parser.add_argument("--no-elevate", action="store_true")
     parser.add_argument("--cleanup", action="store_true")
+    parser.add_argument("--mcp", action="store_true", help="run the MCP stdio channel (JSON-RPC over stdin/stdout)")
     args, _unknown = parser.parse_known_args(argv)
     raw_args = list(sys.argv[1:] if argv is None else argv)
 
@@ -179,6 +181,26 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             LOG.exception("cleanup smb share failed")
         return 0
+
+    if args.mcp:
+        # MCP stdio channel: talks to the running tray instance over its local HTTP API.
+        # Runs before the elevation check on purpose — it needs no admin rights.
+        try:
+            setup_logging()
+            rt = read_json(runtime_path(), None) or {}
+            port = int(rt.get("port") or 0)
+            token = str(rt.get("token") or "")
+            if not port or not token:
+                sys.stderr.write("CopyParty 面板未在运行：请先启动面板（任务栏托盘图标），再使用 --mcp。\n")
+                return 2
+            from app.mcp import run_stdio
+
+            return run_stdio(port, token)
+        except SystemExit:
+            raise
+        except Exception:
+            LOG.exception("mcp stdio failed")
+            return 1
 
     # SMB sharing and firewall rules require elevation: request administrator by default.
     if IS_WINDOWS and not args.no_elevate and not is_admin():
@@ -228,6 +250,31 @@ def main(argv: list[str] | None = None) -> int:
             },
         )
         LOG.info("panel server listening on %s", panel_url)
+
+        # MCP HTTP endpoint: loopback + LAN / overlay adapters (per config).
+        mcp_server = MCPServer(backend)
+        backend.mcp_server = mcp_server
+
+        def _mcp_reload() -> None:
+            mcp_server.start()
+            info = mcp_server.describe()
+            if info.get("enabled") and info.get("port"):
+                from app.winutil import ensure_mcp_firewall
+
+                ok, msg = ensure_mcp_firewall(int(info["port"]))
+                LOG.info("mcp firewall: ok=%s msg=%s", ok, msg)
+
+        def _mcp_reload_safe() -> None:
+            threading.Thread(target=_mcp_reload, daemon=True, name="mcp-reload").start()
+
+        backend.mcp_reload_cb = _mcp_reload_safe
+        if (backend.config.get("mcp") or {}).get("enabled", True):
+            try:
+                _mcp_reload()
+            except Exception:
+                LOG.exception("MCP server initial start failed")
+
+        threading.Thread(target=backend.mounts.mount_all_enabled, name="mount-autostart", daemon=True).start()
 
         icon = _build_tray(backend, panel_url)
         images = {
@@ -297,6 +344,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     finally:
         if backend is not None:
+            if backend.mcp_server is not None:
+                try:
+                    backend.mcp_server.stop()
+                except Exception:
+                    LOG.exception("mcp server stop failed")
             try:
                 backend.shutdown()
             except Exception:

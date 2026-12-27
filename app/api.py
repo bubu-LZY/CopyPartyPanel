@@ -219,6 +219,8 @@ class PanelHandler(BaseHTTPRequestHandler):
         elif path == "/api/network":
             force = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
             self._json(200, b.get_network_payload(force=force))
+        elif path == "/api/mounts":
+            self._json(200, b.get_mounts())
         elif path == "/api/logs":
             tail = (qs.get("tail") or ["250"])[0]
             self._json(200, b.get_logs(tail=tail))
@@ -241,6 +243,18 @@ class PanelHandler(BaseHTTPRequestHandler):
         elif path == "/api/share-enabled":
             data = self._read_json()
             self._json(200, {"ok": True, "status": b.set_share_enabled(data.get("id"), data.get("enabled"))})
+        elif path == "/api/mounts":
+            data = self._read_json()
+            self._json(200, b.mount_action(data))
+        elif path == "/api/mcp-restart":
+            self._read_json()
+            if b.mcp_reload_cb is None:
+                raise UserError("MCP 服务未初始化", "mcp_missing")
+            b.mcp_reload_cb()
+            import time as _time
+
+            _time.sleep(0.4)  # allow the reload thread to rebind
+            self._json(200, {"ok": True, "mcp": b.get_status().get("mcp")})
         elif path == "/api/autostart":
             data = self._read_json()
             self._json(200, b.set_autostart(data.get("enabled")))
