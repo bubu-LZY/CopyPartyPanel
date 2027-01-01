@@ -287,6 +287,16 @@ class Service {
   }
 
   async start(opts = {}) {
+    if (this.state.running || this._starting) return this.getStatus();
+    this._starting = true;
+    try {
+      return await this._start(opts);
+    } finally {
+      this._starting = false;
+    }
+  }
+
+  async _start(opts = {}) {
     if (this.state.running) return this.getStatus();
     const cfg = this.cfg;
     const errors = [];

@@ -93,7 +93,7 @@ function createWindow() {
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.on('ready-to-show', () => { if (!isSilentBoot) win.show(); });
   win.on('closed', () => { win = null; });
-  if (process.env.CPP_AUTOSTART) setTimeout(() => service.start().catch(() => {}), 400);
+  if (process.env.CPP_AUTOSTART) setTimeout(() => { if (!service.state.running) service.start().catch(() => {}); }, 400);
   if (process.env.CPP_SHOT) {
     win.webContents.once('did-finish-load', () => {
       setTimeout(async () => {
