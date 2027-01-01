@@ -3,6 +3,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const { Server, utils } = require('ssh2');
+const { assertInside } = require('./webdav-core');
 
 const STATUS = { OK: 0, EOF: 1, NO_SUCH_FILE: 2, PERMISSION_DENIED: 3, FAILURE: 4 };
 const OPEN_MODE = { READ: 0x1, WRITE: 0x2, APPEND: 0x4, CREAT: 0x8, TRUNC: 0x10, EXCL: 0x20 };
@@ -29,11 +30,12 @@ function longname(name, st) {
 }
 
 function createSftpServer(ctx, hostKeys) {
-  const { getConfig, checkAuth, log } = ctx;
+  const { getConfig, checkAuth, checkUserPassword, log } = ctx;
   const servers = new Set();
+  const clients = new Set();
 
   function shares() {
-    return (getConfig().shares || []).filter((s) => s.enabled && s.protocols && s.protocols.sftp !== false);
+    return (getConfig().shares || []).filter((s) => s.enabled && s.protocols && s.protocols.sftp === true);
   }
 
   // virtual path (posix) -> { share, full, isRoot }
@@ -66,17 +68,19 @@ function createSftpServer(ctx, hostKeys) {
 
   function makeClientHandler() {
     return (client) => {
+      clients.add(client);
+      client.on('close', () => clients.delete(client));
       let authedUser = null;
       client.on('authentication', (actx) => {
         if (actx.method === 'password' || actx.method === 'keyboard-interactive') {
           const user = actx.username || 'anonymous';
           if (actx.method === 'password') {
-            const ok = checkAuth({ headers: { authorization: 'Basic ' + Buffer.from(`${user}:${actx.password || ''}`).toString('base64') } });
+            const ok = checkUserPassword ? checkUserPassword(user, actx.password || '') : checkAuth({ headers: { authorization: 'Basic ' + Buffer.from(`${user}:${actx.password || ''}`).toString('base64') } });
             if (ok) { authedUser = user; return actx.accept(); }
             return actx.reject();
           }
           return actx.prompt([{ prompt: 'Password: ', echo: false }], (answers) => {
-            const ok = checkAuth({ headers: { authorization: 'Basic ' + Buffer.from(`${user}:${(answers && answers[0]) || ''}`).toString('base64') } });
+            const ok = checkUserPassword ? checkUserPassword(user, (answers && answers[0]) || '') : checkAuth({ headers: { authorization: 'Basic ' + Buffer.from(`${user}:${(answers && answers[0]) || ''}`).toString('base64') } });
             if (ok) { authedUser = user; return actx.accept(); }
             return actx.reject();
           });
@@ -90,6 +94,12 @@ function createSftpServer(ctx, hostKeys) {
             const sftp = acceptSftp();
             let nextHandle = 1;
             const handles = new Map(); // id -> {type:'file'|'dir', ...}
+            const closeHandles = () => {
+              for (const h of handles.values()) if (h.type === 'file') { try { h.fh.close().catch(() => {}); } catch { /* ignore */ } }
+              handles.clear();
+            };
+            sftp.on('close', closeHandles);
+            client.on('close', closeHandles);
 
             const newHandle = (obj) => {
               const id = nextHandle++;
@@ -124,6 +134,7 @@ function createSftpServer(ctx, hostKeys) {
               const t = resolveSftp(joinV('/', p));
               if (!t) return fail(reqid, STATUS.NO_SUCH_FILE);
               if (t.isRoot) return sftp.attrs(reqid, { mode: 0o40755, uid: 0, gid: 0, size: 0, atime: 0, mtime: 0 });
+              if (!can(t.share, 'r') || !(await assertInside(t.share.folder, t.full))) return fail(reqid, STATUS.PERMISSION_DENIED);
               sftp.attrs(reqid, attrsOf(await fsp.stat(t.full)));
             }));
 
@@ -131,6 +142,7 @@ function createSftpServer(ctx, hostKeys) {
               const t = resolveSftp(joinV('/', p));
               if (!t) return fail(reqid, STATUS.NO_SUCH_FILE);
               if (t.isRoot) return sftp.attrs(reqid, { mode: 0o40755, uid: 0, gid: 0, size: 0, atime: 0, mtime: 0 });
+              if (!can(t.share, 'r') || !(await assertInside(t.share.folder, t.full))) return fail(reqid, STATUS.PERMISSION_DENIED);
               sftp.attrs(reqid, attrsOf(await fsp.lstat(t.full)));
             }));
 
@@ -150,9 +162,10 @@ function createSftpServer(ctx, hostKeys) {
               if (t.isRoot) {
                 names = shares().map((s) => s.name);
               } else {
+                if (!(await assertInside(t.share.folder, t.full))) return fail(reqid, STATUS.PERMISSION_DENIED);
                 const st = await fsp.stat(t.full);
                 if (!st.isDirectory()) return fail(reqid, STATUS.FAILURE);
-                names = (await fsp.readdir(t.full)).filter((n) => !n.startsWith('.'));
+                names = (await fsp.readdir(t.full, { withFileTypes: true })).filter((n) => !n.name.startsWith('.') && !n.isSymbolicLink()).map((n) => n.name);
               }
               sftp.handle(reqid, newHandle({ type: 'dir', names, index: 0, base: v }));
             }));
@@ -170,6 +183,7 @@ function createSftpServer(ctx, hostKeys) {
                     st = { isDirectory: () => true, mode: 0o40755, size: 0, mtimeMs: Date.now(), atimeMs: Date.now() };
                   } else {
                     const t = resolveSftp(joinV(h.base, name));
+                    if (!t || !(await assertInside(t.share.folder, t.full))) continue;
                     st = await fsp.stat(t.full);
                   }
                 } catch { continue; }
@@ -186,6 +200,7 @@ function createSftpServer(ctx, hostKeys) {
               const wantWrite = !!(flags & (OPEN_MODE.WRITE | OPEN_MODE.APPEND | OPEN_MODE.CREAT | OPEN_MODE.TRUNC));
               if (wantWrite && !can(t.share, 'w')) return fail(reqid, STATUS.PERMISSION_DENIED);
               if (!wantWrite && !can(t.share, 'r')) return fail(reqid, STATUS.PERMISSION_DENIED);
+              if (!(await assertInside(t.share.folder, t.full))) return fail(reqid, STATUS.PERMISSION_DENIED);
               let mode = 'r';
               if (flags & OPEN_MODE.APPEND) mode = 'a';
               else if (wantWrite) {
@@ -200,7 +215,7 @@ function createSftpServer(ctx, hostKeys) {
                 if (e.code === 'ENOENT' && (flags & OPEN_MODE.CREAT)) fh = await fsp.open(t.full, 'w');
                 else throw e;
               }
-              sftp.handle(reqid, newHandle({ type: 'file', fh, full: t.full }));
+              sftp.handle(reqid, newHandle({ type: 'file', fh, full: t.full, writable: wantWrite }));
             }));
 
             sftp.on('READ', (reqid, handle, offset, length) => guard(reqid, async () => {
@@ -231,7 +246,7 @@ function createSftpServer(ctx, hostKeys) {
             sftp.on('REMOVE', (reqid, p) => guard(reqid, async () => {
               const t = resolveSftp(joinV('/', p));
               if (!t || t.isRoot) return fail(reqid, STATUS.NO_SUCH_FILE);
-              if (!can(t.share, 'd')) return fail(reqid, STATUS.PERMISSION_DENIED);
+              if (!can(t.share, 'd') || !(await assertInside(t.share.folder, t.full))) return fail(reqid, STATUS.PERMISSION_DENIED);
               await fsp.unlink(t.full);
               ok(reqid);
             }));
@@ -239,7 +254,7 @@ function createSftpServer(ctx, hostKeys) {
             sftp.on('MKDIR', (reqid, p) => guard(reqid, async () => {
               const t = resolveSftp(joinV('/', p));
               if (!t || t.isRoot) return fail(reqid, STATUS.FAILURE);
-              if (!can(t.share, 'w')) return fail(reqid, STATUS.PERMISSION_DENIED);
+              if (!can(t.share, 'w') || !(await assertInside(t.share.folder, t.full))) return fail(reqid, STATUS.PERMISSION_DENIED);
               await fsp.mkdir(t.full);
               ok(reqid);
             }));
@@ -247,7 +262,7 @@ function createSftpServer(ctx, hostKeys) {
             sftp.on('RMDIR', (reqid, p) => guard(reqid, async () => {
               const t = resolveSftp(joinV('/', p));
               if (!t || t.isRoot) return fail(reqid, STATUS.FAILURE);
-              if (!can(t.share, 'd')) return fail(reqid, STATUS.PERMISSION_DENIED);
+              if (!can(t.share, 'd') || !(await assertInside(t.share.folder, t.full))) return fail(reqid, STATUS.PERMISSION_DENIED);
               await fsp.rmdir(t.full);
               ok(reqid);
             }));
@@ -256,14 +271,15 @@ function createSftpServer(ctx, hostKeys) {
               const a = resolveSftp(joinV('/', oldPath));
               const b = resolveSftp(joinV('/', newPath));
               if (!a || !b || a.isRoot || b.isRoot) return fail(reqid, STATUS.NO_SUCH_FILE);
-              if (!can(a.share, 'm') || !can(b.share, 'w')) return fail(reqid, STATUS.PERMISSION_DENIED);
+              if (!can(a.share, 'm') || !can(a.share, 'd') || !can(b.share, 'w')) return fail(reqid, STATUS.PERMISSION_DENIED);
+              if (!(await assertInside(a.share.folder, a.full)) || !(await assertInside(b.share.folder, b.full))) return fail(reqid, STATUS.PERMISSION_DENIED);
               await fsp.rename(a.full, b.full);
               ok(reqid);
             }));
 
             sftp.on('SETSTAT', (reqid, p, attrs) => guard(reqid, async () => {
               const t = resolveSftp(joinV('/', p));
-              if (!t || t.isRoot) return fail(reqid, STATUS.NO_SUCH_FILE);
+              if (!t || t.isRoot || !can(t.share, 'w') || !(await assertInside(t.share.folder, t.full))) return fail(reqid, STATUS.PERMISSION_DENIED);
               if (attrs && typeof attrs.mtime === 'number') {
                 try { await fsp.utimes(t.full, new Date(), new Date(attrs.mtime * 1000)); } catch { /* ignore */ }
               }
@@ -272,7 +288,7 @@ function createSftpServer(ctx, hostKeys) {
 
             sftp.on('FSETSTAT', (reqid, handle, attrs) => guard(reqid, async () => {
               const h = getHandle(handle);
-              if (h && h.type === 'file' && attrs && typeof attrs.mtime === 'number') {
+              if (h && h.type === 'file' && h.writable && attrs && typeof attrs.mtime === 'number') {
                 try { await h.fh.utimes(new Date(), new Date(attrs.mtime * 1000)); } catch { /* ignore */ }
               }
               ok(reqid);
@@ -286,43 +302,55 @@ function createSftpServer(ctx, hostKeys) {
 
   function listen(ips, port) {
     const targets = ips && ips.length ? ips : ['0.0.0.0'];
-    for (const ip of targets) {
-      const srv = new Server(
-        {
-          hostKeys: hostKeys,
-          banner: 'CopyParty SFTP',
-          // keep a broad algorithm list so older clients (libssh2, WinSCP, 手机文件管理器) can connect
-          algorithms: {
-            kex: [
-              'curve25519-sha256', 'curve25519-sha256@libssh.org',
-              'ecdh-sha2-nistp256', 'ecdh-sha2-nistp384', 'ecdh-sha2-nistp521',
-              'diffie-hellman-group-exchange-sha256', 'diffie-hellman-group-exchange-sha1',
-              'diffie-hellman-group14-sha256', 'diffie-hellman-group14-sha1',
-              'diffie-hellman-group1-sha1',
-            ],
-            cipher: [
-              'aes128-gcm@openssh.com', 'aes256-gcm@openssh.com',
-              'aes128-ctr', 'aes192-ctr', 'aes256-ctr',
-              'aes128-cbc', 'aes256-cbc', '3des-cbc',
-            ],
-            serverHostKey: ['ssh-ed25519', 'rsa-sha2-512', 'rsa-sha2-256', 'ssh-rsa', 'ecdsa-sha2-nistp256'],
-            hmac: ['hmac-sha2-256', 'hmac-sha2-512', 'hmac-sha1'],
+    let firstErr = null;
+    let pending = targets.length;
+    return new Promise((resolve) => {
+      const done = (err) => {
+        if (err && !firstErr) firstErr = err;
+        if (--pending === 0) resolve(firstErr);
+      };
+      for (const ip of targets) {
+        const srv = new Server(
+          {
+            hostKeys,
+            banner: 'CopyParty SFTP',
+            algorithms: {
+              kex: [
+                'curve25519-sha256', 'curve25519-sha256@libssh.org',
+                'ecdh-sha2-nistp256', 'ecdh-sha2-nistp384', 'ecdh-sha2-nistp521',
+                'diffie-hellman-group-exchange-sha256', 'diffie-hellman-group-exchange-sha1',
+                'diffie-hellman-group14-sha256', 'diffie-hellman-group14-sha1',
+                'diffie-hellman-group1-sha1',
+              ],
+              cipher: [
+                'aes128-gcm@openssh.com', 'aes256-gcm@openssh.com',
+                'aes128-ctr', 'aes192-ctr', 'aes256-ctr',
+                'aes128-cbc', 'aes256-cbc', '3des-cbc',
+              ],
+              serverHostKey: ['ssh-ed25519', 'rsa-sha2-512', 'rsa-sha2-256', 'ssh-rsa', 'ecdsa-sha2-nistp256'],
+              hmac: ['hmac-sha2-256', 'hmac-sha2-512', 'hmac-sha1'],
+            },
           },
-        },
-        makeClientHandler()
-      );
-      srv.on('error', (e) => log && log(`sftp listen ${ip}:${port} failed: ${e.message}`));
-      srv.listen(port, ip);
-      servers.add(srv);
-    }
+          makeClientHandler()
+        );
+        srv.on('error', (e) => {
+          log && log(`sftp listen ${ip}:${port} failed: ${e.message}`);
+          servers.delete(srv);
+          done(e);
+        });
+        srv.listen(port, ip, () => { servers.add(srv); done(null); });
+      }
+    });
   }
 
   function close() {
+    for (const c of clients) { try { c.end(); } catch { /* ignore */ } }
+    clients.clear();
     for (const s of servers) { try { s.close(); } catch { /* ignore */ } }
     servers.clear();
   }
 
-  return { listen, close };
+  return { listen, close, activeSockets: clients };
 }
 
 module.exports = { createSftpServer, utils };

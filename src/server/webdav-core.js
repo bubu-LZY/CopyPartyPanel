@@ -4,7 +4,7 @@ const fsp = fs.promises;
 const path = require('path');
 
 function esc(s) {
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 const MIME = {
@@ -34,6 +34,36 @@ function etagOf(st) { return '"' + st.size.toString(16) + '-' + Math.floor(st.mt
 function inside(root, p) {
   const rel = path.relative(root, p);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/** 校验真实路径（含 NTFS junction / 符号链接）是否仍在共享根目录内 */
+async function safeRealPath(folder, full) {
+  const realRoot = await fsp.realpath(folder);
+  const realFull = await fsp.realpath(full);
+  if (!inside(realRoot, realFull)) return null;
+  return realFull;
+}
+
+/** 校验真实路径仍在共享根目录内；允许目标不存在（逐级向上找已存在祖先做 realpath） */
+async function assertInside(folder, full) {
+  if (!folder || !full) return false;
+  let realRoot;
+  try { realRoot = await fsp.realpath(path.resolve(folder)); } catch { return false; }
+  let cur = full;
+  const tail = [];
+  for (let i = 0; i < 64; i++) {
+    try {
+      const real = await fsp.realpath(cur);
+      return inside(realRoot, tail.length ? path.join(real, ...tail) : real);
+    } catch (e) {
+      if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return false;
+      const parent = path.dirname(cur);
+      if (parent === cur) return false;
+      tail.unshift(path.basename(cur));
+      cur = parent;
+    }
+  }
+  return false;
 }
 
 function splitPath(pathname) {
@@ -134,10 +164,18 @@ function multistatus(entries) {
 class LockTable {
   constructor() { this.locks = new Map(); } // token -> {path, owner, timeout, expires}
   add(p, owner, timeoutSec) {
+    const maxLocks = 256;
+    if (this.locks.size >= maxLocks) this.prune();
+    if (this.locks.size >= maxLocks) return null;
+    const sec = Math.min(Math.max(Number(timeoutSec) || 3600, 1), 3600);
     const token = 'opaquelocktoken:' + require('crypto').randomUUID();
-    const lock = { token, path: p, owner: owner || '', timeout: timeoutSec || 3600, expires: Date.now() + (timeoutSec || 3600) * 1000 };
+    const lock = { token, path: p, owner: owner || '', timeout: sec, expires: Date.now() + sec * 1000 };
     this.locks.set(token, lock);
     return lock;
+  }
+  prune() {
+    const now = Date.now();
+    for (const [k, l] of this.locks) if (l.expires < now) this.locks.delete(k);
   }
   get(token) {
     const l = this.locks.get(token);
@@ -145,8 +183,12 @@ class LockTable {
     if (l.expires < Date.now()) { this.locks.delete(token); return null; }
     return l;
   }
-  byPath(p) {
-    for (const l of this.locks.values()) if (l.path === p && l.expires > Date.now()) return l;
+  byPath(p, owner) {
+    const now = Date.now();
+    for (const [k, l] of this.locks) {
+      if (l.expires < now) { this.locks.delete(k); continue; }
+      if (l.path === p && (owner === undefined || l.owner === owner)) return l;
+    }
     return null;
   }
   remove(token) { this.locks.delete(token); }
@@ -200,5 +242,5 @@ function humanSize(n) {
 
 module.exports = {
   esc, mimeOf, httpDate, isoDate, etagOf, inside, splitPath, hrefFor,
-  createResolver, propXml, multistatus, LockTable, listingPage, humanSize,
+  createResolver, safeRealPath, assertInside, propXml, multistatus, LockTable, listingPage, humanSize,
 };

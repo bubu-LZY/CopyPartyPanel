@@ -19,6 +19,18 @@ Electron 重构版：程序自带窗口，文件服务全部在进程内实现�
 - 运行 `CopyPartyPanel-Setup-2.0.0.exe`（就地覆盖 1.x 安装，清理旧版 copyparty 文件、旧防火墙规则与旧计划任务）。
 - 源码包：`CopyPartyPanel-2.0.0-src.zip`（不含 node_modules 与 rclone/WinFsp 二进制，说明见 README）。
 
+### 安全与稳定性审查修复
+
+- 修复认证 fail-open：匿名关闭且无账号时 HTTP / WebDAV / FTP / SFTP 一律拒绝，空密码账号不再被接受，比较改为恒定时间。
+- 修复 NTFS junction / 符号链接越权：所有协议在读写删前做 realpath 校验，无法逃出共享根目录。
+- 修复 1.x 迁移错读 `s.perms`（旧字段为 `permissions`）：不再把只读共享升级为可写；迁移后默认关闭匿名并生成随机密码账号。
+- 新安装默认关闭匿名、共享只读、不启用 SMB；防火墙规则仅对专用网络生效；SMB 匿名只允许读取。
+- 协议开关独立生效；只读连接不能写入或删除；HTTP/WebDAV/FTP/SFTP 支持密码掩码显示与原子配置保存（保留 `.bak`）。
+- 加固 Electron：sandbox、CSP、导航与 IPC 来源校验、URL 协议白名单；退出时完整清理服务与挂载。
+- rclone 挂载改用临时配置文件传参，避免连接串注入与密码出现在命令行；SMB `net use` 参数校验。
+- 修复 MCP 请求体未鉴权先读取、大包耗尽内存、工具保存后状态未重启生效等问题；配置文件损坏时从备份恢复并 fail-closed。
+- 修复启停并发、FTP PASV 超时与指令行长度限制、SFTP 句柄与 SETSTAT 权限、WebDAV COPY/MOVE 自覆盖丢数据、日志无限增长等问题。
+
 ### 已知限制
 
 - 不含自签 HTTPS（局域网 / 组网内直接用 HTTP）。

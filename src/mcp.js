@@ -217,13 +217,11 @@ function textResult(obj) {
 }
 
 function createMcp(service) {
-  function dispatchTool(name, args) {
-    const cfg = service.cfg;
+  async function dispatchTool(name, args) {
+    const cfg = () => service.cfg;
     const save = (next) => {
       const saved = service.saveConfig(next);
-      if (service.state.running) {
-        service.stop().then(() => service.start()).catch(() => {});
-      }
+      if (service.state.running) service.restartSoon();
       return saved;
     };
 
@@ -233,20 +231,20 @@ function createMcp(service) {
         return {
           running: st.running,
           error: st.error,
-          ports: cfg.ports,
-          bindIps: cfg.bindIps,
-          shares: cfg.shares.length,
+          ports: cfg().ports,
+          bindIps: cfg().bindIps,
+          shares: cfg().shares.length,
           endpoints: st.endpoints,
           mounts: st.mounts,
           mountTools: st.mountTools,
           dataDir: st.dataDir,
-          autostart: readAutostart(),
+          autostart: service.autostartProvider ? service.autostartProvider.get() : readAutostart(),
         };
       }
       case 'get_network':
         return service.listNics();
       case 'list_connections':
-        return cfg.shares.map((s) => ({
+        return cfg().shares.map((s) => ({
           id: s.id,
           name: s.name,
           folder: s.folder,
@@ -259,13 +257,13 @@ function createMcp(service) {
       case 'get_connection_info': {
         const eps = service.getStatus().endpoints;
         if (!args.id) return eps;
-        const share = cfg.shares.find((s) => s.id === args.id);
+        const share = cfg().shares.find((s) => s.id === args.id);
         if (!share) throw new Error('未找到连接：' + args.id);
         return { share: share.name, endpoints: eps.filter((e) => e.share === share.name) };
       }
       case 'add_connection': {
         if (!args.folder) throw new Error('folder 必填');
-        const next = JSON.parse(JSON.stringify(cfg));
+        const next = JSON.parse(JSON.stringify(cfg()));
         next.shares.push({
           id: 's' + crypto.randomBytes(4).toString('hex'),
           name: args.name || '',
@@ -287,7 +285,7 @@ function createMcp(service) {
         return saved.shares[saved.shares.length - 1];
       }
       case 'update_connection': {
-        const next = JSON.parse(JSON.stringify(cfg));
+        const next = JSON.parse(JSON.stringify(cfg()));
         const sh = next.shares.find((s) => s.id === args.id);
         if (!sh) throw new Error('未找到连接：' + args.id);
         if (args.folder !== undefined) sh.folder = String(args.folder);
@@ -301,19 +299,19 @@ function createMcp(service) {
         return saved.shares.find((s) => s.id === args.id);
       }
       case 'remove_connection': {
-        const next = JSON.parse(JSON.stringify(cfg));
+        const next = JSON.parse(JSON.stringify(cfg()));
         const i = next.shares.findIndex((s) => s.id === args.id);
         if (i < 0) throw new Error('未找到连接：' + args.id);
         next.shares.splice(i, 1);
-        save(next);
+        await save(next);
         return { removed: args.id };
       }
       case 'set_connection_enabled': {
-        const next = JSON.parse(JSON.stringify(cfg));
+        const next = JSON.parse(JSON.stringify(cfg()));
         const sh = next.shares.find((s) => s.id === args.id);
         if (!sh) throw new Error('未找到连接：' + args.id);
         sh.enabled = !!args.enabled;
-        save(next);
+        await save(next);
         return { id: args.id, enabled: sh.enabled };
       }
       case 'set_service_enabled': {
@@ -321,7 +319,7 @@ function createMcp(service) {
         return service.stop().then(() => ({ running: false }));
       }
       case 'update_settings': {
-        const next = JSON.parse(JSON.stringify(cfg));
+        const next = JSON.parse(JSON.stringify(cfg()));
         if (args.bindIps !== undefined) next.bindIps = args.bindIps;
         if (args.ports !== undefined) next.ports = { ...next.ports, ...args.ports };
         if (args.anonymous !== undefined) next.anonymous = !!args.anonymous;
@@ -333,12 +331,12 @@ function createMcp(service) {
       case 'get_logs':
         return (service.logs || []).slice(-Math.min(Number(args.tail) || 50, 300));
       case 'set_autostart':
-        return { autostart: writeAutostart(!!args.enabled) };
+        return { autostart: service.autostartProvider ? service.autostartProvider.set(!!args.enabled) : writeAutostart(!!args.enabled) };
       case 'list_mounts':
         return service.getStatus().mounts;
       case 'create_mount': {
         if (!args.type || !args.target || !args.drive) throw new Error('type / target / drive 必填');
-        const next = JSON.parse(JSON.stringify(cfg));
+        const next = JSON.parse(JSON.stringify(cfg()));
         next.mounts = next.mounts || [];
         next.mounts.push({
           id: 'm' + crypto.randomBytes(4).toString('hex'),
@@ -355,7 +353,7 @@ function createMcp(service) {
         return saved.mounts[saved.mounts.length - 1];
       }
       case 'update_mount': {
-        const next = JSON.parse(JSON.stringify(cfg));
+        const next = JSON.parse(JSON.stringify(cfg()));
         const m = (next.mounts || []).find((x) => x.id === args.id);
         if (!m) throw new Error('未找到挂载项：' + args.id);
         for (const k of ['type', 'target', 'name', 'user', 'pass']) if (args[k] !== undefined) m[k] = args[k];
@@ -366,20 +364,20 @@ function createMcp(service) {
         return saved.mounts.find((x) => x.id === args.id);
       }
       case 'remove_mount': {
-        const next = JSON.parse(JSON.stringify(cfg));
+        const next = JSON.parse(JSON.stringify(cfg()));
         const m = (next.mounts || []).find((x) => x.id === args.id);
         if (!m) throw new Error('未找到挂载项：' + args.id);
         if (service.mounts.isMounted(m.id)) service.mounts.unmount(m).catch(() => {});
         next.mounts = next.mounts.filter((x) => x.id !== args.id);
-        save(next);
+        await save(next);
         return { removed: args.id };
       }
       case 'set_mount_enabled': {
-        const next = JSON.parse(JSON.stringify(cfg));
+        const next = JSON.parse(JSON.stringify(cfg()));
         const m = (next.mounts || []).find((x) => x.id === args.id);
         if (!m) throw new Error('未找到挂载项：' + args.id);
         m.enabled = !!args.enabled;
-        save(next);
+        await save(next);
         return args.enabled ? service.mountAction('mount', { id: m.id }) : service.mountAction('unmount', { id: m.id });
       }
       default:
@@ -430,7 +428,7 @@ function createMcp(service) {
           const args = (params && params.arguments) || {};
           if (!TOOLS.some((t) => t.name === name)) return fail(id, -32602, '未知工具：' + name);
           const result = await dispatchTool(name, args);
-          return ok(id, textResult(result));
+          return ok(id, textResult(await result));
         }
         case 'resources/list':
           return ok(id, { resources: [] });
@@ -514,7 +512,7 @@ function createMcp(service) {
     };
   }
 
-  return { TOOLS, handleHttp, endpointList, clientConfig, newToken };
+  return { TOOLS, handleHttp, authorized, endpointList, clientConfig, newToken };
 }
 
 module.exports = { createMcp, newToken, TOOLS };

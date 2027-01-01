@@ -25,7 +25,7 @@ fs.writeFileSync(
     bindIps: ['127.0.0.1'],
     ports: { web: 4523, ftp: 4521, sftp: 4522 },
     anonymous: false,
-    users: [{ name: 'tester', pass: 'secret123' }],
+    users: [{ name: 'tester', pass: 'test-pass-123' }],
     shares: [
       { id: 'a', name: 'share', folder: shareDir, enabled: true, perms: 'rwmd', protocols: { http: true, webdav: true, ftp: true, sftp: true, smb: false } },
       { id: 'b', name: 'docs', folder: share2, enabled: true, perms: 'r', protocols: { http: true, webdav: true, ftp: true, sftp: true, smb: false } },

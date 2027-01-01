@@ -74,7 +74,8 @@ def main():
         entries.append({"path": path, "mode": "100644", "type": "blob", "sha": None})
 
     new_tree = gh("POST", f"repos/{REPO}/git/trees", {"base_tree": base_tree, "tree": entries})
-    commit = gh("POST", f"repos/{REPO}/git/commits", {"message": MESSAGE, "tree": new_tree["sha"], "parents": [base_sha]})
+    author = {"name": "bubu-LZY", "email": "bubu-LZY@users.noreply.github.com"}
+    commit = gh("POST", f"repos/{REPO}/git/commits", {"message": MESSAGE, "tree": new_tree["sha"], "parents": [base_sha], "author": author, "committer": author})
     gh("PATCH", f"repos/{REPO}/git/refs/heads/{BRANCH}", {"sha": commit["sha"]})
     print("pushed commit", commit["sha"])
 

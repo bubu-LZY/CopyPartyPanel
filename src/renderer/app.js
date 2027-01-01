@@ -91,7 +91,7 @@ function renderUsers() {
   users.forEach((u, i) => {
     box.append(el('div', { class: 'user-row' }, [
       el('input', { type: 'text', placeholder: '用户名', value: u.name, oninput: (e) => { u.name = e.target.value; scheduleSave(); } }),
-      el('input', { type: 'text', placeholder: '密码', value: u.pass, oninput: (e) => { u.pass = e.target.value; scheduleSave(); } }),
+      el('input', { type: 'password', placeholder: '密码', value: u.pass, oninput: (e) => { u.pass = e.target.value; scheduleSave(); } }),
       el('button', { class: 'btn tiny danger', text: '删除', onclick: () => { users.splice(i, 1); renderUsers(); scheduleSave(); } }),
     ]));
   });
@@ -137,7 +137,7 @@ function renderMounts() {
       })(),
       el('input', { type: 'text', placeholder: '地址', value: m.target, oninput: (e) => { m.target = e.target.value.trim(); scheduleSave(); } }),
       el('input', { type: 'text', placeholder: '用户名', value: m.user || '', oninput: (e) => { m.user = e.target.value.trim(); scheduleSave(); } }),
-      el('input', { type: 'text', placeholder: '密码', value: m.pass || '', oninput: (e) => { m.pass = e.target.value; scheduleSave(); } }),
+      el('input', { type: 'password', placeholder: '密码', value: m.pass || '', oninput: (e) => { m.pass = e.target.value; scheduleSave(); } }),
       el('input', { type: 'text', placeholder: 'Z', value: m.drive || '', maxlength: '1', oninput: (e) => { m.drive = e.target.value.toUpperCase().replace(/[^A-Z]/g, ''); scheduleSave(); } }),
       el('label', { class: 'mount-auto' }, [
         el('input', { type: 'checkbox', checked: m.autoStart !== false ? 'checked' : undefined, onchange: (e) => { m.autoStart = e.target.checked; scheduleSave(); } }),
@@ -245,6 +245,11 @@ function render() {
 // ---------------------------------------------------------------------------
 // actions
 // ---------------------------------------------------------------------------
+function validPorts() {
+  const vals = ['pWeb', 'pFtp', 'pSftp'].map((id) => Number($(id).value));
+  return vals.every((n) => Number.isInteger(n) && n >= 1 && n <= 65535) && new Set(vals).size === 3;
+}
+
 function scheduleSave() {
   dirty = true;
   clearTimeout(saveTimer);

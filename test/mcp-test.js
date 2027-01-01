@@ -2,7 +2,7 @@ const fs=require('fs'),path=require('path'),os=require('os');
 const root=path.join(os.tmpdir(),'cppnext-mcp'); fs.rmSync(root,{recursive:true,force:true});
 fs.mkdirSync(path.join(root,'share'),{recursive:true}); fs.writeFileSync(path.join(root,'share','a.txt'),'x');
 process.env.CPP_DATA=root;
-fs.writeFileSync(path.join(root,'config.json'),JSON.stringify({bindIps:['127.0.0.1'],ports:{web:4823,ftp:4821,sftp:4822},anonymous:true,users:[],shares:[{id:'s1',name:'CopyPartyShare',folder:path.join(root,'share'),enabled:true,perms:'rwmd',autoStart:true,protocols:{http:true,webdav:true,ftp:true,sftp:true,smb:false}}]}));
+fs.writeFileSync(path.join(root,'config.json'),JSON.stringify({bindIps:['127.0.0.1'],ports:{web:4823,ftp:4821,sftp:4822},anonymous:true,users:[],mcp:{enabled:true,token:'TEST-ONLY-TOKEN-123456789'},shares:[{id:'s1',name:'CopyPartyShare',folder:path.join(root,'share'),enabled:true,perms:'rwmd',autoStart:true,protocols:{http:true,webdav:true,ftp:true,sftp:true,smb:false}}]}));
 const {Service}=require('../src/manager');
 (async()=>{
   const s=new Service({onChange:()=>{}});

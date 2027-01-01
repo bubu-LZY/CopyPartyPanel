@@ -17,5 +17,5 @@ c.on('ready', () => c.sftp((err, sftp) => {
   next();
 }));
 c.on('error', (e) => done('CONN ERR ' + e.message));
-c.connect({ host: '127.0.0.1', port: 4522, username: 'tester', password: 'secret123' });
+c.connect({ host: '127.0.0.1', port: 4522, username: 'tester', password: 'test-pass-123' });
 setTimeout(() => done('TIMEOUT'), 8000);

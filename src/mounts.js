@@ -1,12 +1,15 @@
 'use strict';
 // 盘符挂载：SMB 走 Windows 原生 net use，WebDAV / FTP / SFTP 走内置 rclone + WinFsp
 const fs = require('fs');
+const fsp = fs.promises;
 const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 
 function rclonePath() {
   const p = path.join(__dirname, '..', 'vendor', 'rclone', 'rclone.exe');
-  return fs.existsSync(p) ? p : '';
+  return fs.existsSync(p) ? p : (process.resourcesPath ? path.join(process.resourcesPath, 'vendor', 'rclone', 'rclone.exe') : '');
 }
 
 function winfspInstalled() {
@@ -27,96 +30,137 @@ function parseTarget(type, target) {
   if (!t) return null;
   if (type === 'webdav') {
     if (!/^https?:\/\//i.test(t)) t = 'http://' + t;
-    try { const u = new URL(t); return { url: u.toString(), host: u.hostname, port: u.port || (u.protocol === 'https:' ? '443' : '80') }; } catch { return null; }
+    try {
+      const u = new URL(t);
+      if (!/^https?:$/.test(u.protocol)) return null;
+      return { url: u.toString(), host: u.hostname, port: u.port || (u.protocol === 'https:' ? '443' : '80') };
+    } catch { return null; }
   }
-  // ftp / sftp: host[:port] or ftp://host:port/
-  const m = /^(?:[a-z]+:\/\/)?([^/:]+)(?::(\d+))?/i.exec(t);
+  const m = /^(?:[a-z]+:\/\/)?([A-Za-z0-9._-]+)(?::(\d+))?/i.exec(t);
   if (!m) return null;
-  const host = m[1];
-  const port = m[2] || (type === 'sftp' ? '22' : '21');
-  return { host, port };
+  return { host: m[1], port: m[2] || (type === 'sftp' ? '22' : '21') };
+}
+
+function parseSmbTarget(target) {
+  const m = /^\\\\([A-Za-z0-9._-]+)\\([^\\:*?"<>|]+)$/.exec(String(target || '').trim());
+  return m ? { host: m[1], share: m[2] } : null;
+}
+
+function safeArg(v) {
+  const s = String(v || '');
+  // net.exe 把以 / 或 - 开头的参数解析为开关
+  if (!s || /^[\/-]/.test(s) || /[\r\n]/.test(s)) return '';
+  return s;
 }
 
 class MountManager {
-  constructor({ log } = {}) {
+  constructor({ log, onChange } = {}) {
     this.log = log || (() => {});
+    this.onChange = onChange || (() => {});
     this.procs = new Map(); // id -> child process
     this.mounted = new Map(); // id -> {drive, at}
-    this.obscured = new Map();
+    this.inflight = new Map(); // id -> Promise
   }
 
   hasRclone() { return !!rclonePath(); }
   hasWinFsp() { return winfspInstalled(); }
-
-  obscure(pass) {
-    if (!pass) return '';
-    if (this.obscured.has(pass)) return this.obscured.get(pass);
-    const exe = rclonePath();
-    if (!exe) return '';
-    try {
-      const out = require('child_process').execFileSync(exe, ['obscure', pass], { encoding: 'utf8', timeout: 8000 }).trim();
-      this.obscured.set(pass, out);
-      return out;
-    } catch {
-      return '';
-    }
-  }
-
   isMounted(id) { return this.mounted.has(id); }
 
-  async mount(m) {
+  async obscure(pass) {
+    if (!pass) return '';
+    const exe = rclonePath();
+    if (!exe) return '';
+    return new Promise((resolve) => {
+      execFile(exe, ['obscure', String(pass)], { windowsHide: true, timeout: 8000 }, (err, stdout) => {
+        resolve(err ? '' : stdout.trim());
+      });
+    });
+  }
+
+  mount(m) {
+    if (this.inflight.has(m.id)) return this.inflight.get(m.id);
+    const p = this._mount(m).finally(() => this.inflight.delete(m.id));
+    this.inflight.set(m.id, p);
+    return p;
+  }
+
+  async _mount(m) {
     if (!m || !m.type || !m.target) return { ok: false, message: '缺少协议或地址' };
     const drive = normalizeDrive(m.drive);
-    if (!drive) return { ok: false, message: '盘符无效（应为单个字母，如 Z）' };
+    if (!drive) return { ok: false, message: '盘符无效' };
     if (this.mounted.has(m.id)) return { ok: true, message: '已挂载' };
+    if (fs.existsSync(drive + '\\')) return { ok: false, message: `盘符 ${drive} 已存在` };
 
     if (m.type === 'smb') {
-      const target = /^\\\\/.test(m.target) ? m.target : '\\\\' + m.target.replace(/^smb:\/\//i, '').replace(/\//g, '\\');
-      const args = ['use', drive, target, '/persistent:no'];
-      if (m.user) args.push(m.user.includes('\\') ? m.user : m.user, m.pass || '');
+      if (!parseSmbTarget(m.target)) return { ok: false, message: 'SMB 地址应为 \\\\主机\\共享名' };
+      const user = safeArg(m.user);
+      const pass = safeArg(m.pass);
+      if ((m.user && !user) || (m.pass && !pass)) return { ok: false, message: '账号或密码格式无效' };
+      const args = ['use', drive, m.target, '/persistent:no'];
+      if (user) args.splice(3, 0, pass || '', '/user:' + user);
       const res = await this.run('net', args);
       if (res.code === 0) {
         this.mounted.set(m.id, { drive, at: Date.now() });
-        return { ok: true, message: `${drive} 已挂载 ${target}` };
+        this.onChange();
+        return { ok: true, message: `${drive} 已挂载` };
       }
       return { ok: false, message: res.err || 'net use 失败' };
     }
 
-    // webdav / ftp / sftp → rclone mount
     const exe = rclonePath();
-    if (!exe) return { ok: false, message: '未找到内置 rclone.exe（vendor/rclone/rclone.exe）' };
-    if (!winfspInstalled()) return { ok: false, message: '未安装 WinFsp 磁盘挂载驱动' };
+    if (!exe) return { ok: false, message: '未找到内置 rclone.exe' };
+    if (!winfspInstalled()) return { ok: false, message: '未安装 WinFsp' };
     const parsed = parseTarget(m.type, m.target);
     if (!parsed) return { ok: false, message: '地址格式不正确' };
 
-    let remote;
-    const user = m.user || '';
-    const pass = m.pass ? this.obscure(m.pass) : '';
+    // 用临时 rclone.conf 传参，避免连接串参数注入与密码出现在命令行
+    const section = 'cpp' + crypto.randomBytes(4).toString('hex');
+    const obscured = await this.obscure(m.pass);
+    const confLines = [`[${section}]`, `type = ${m.type}`];
     if (m.type === 'webdav') {
-      remote = `:webdav,url='${parsed.url.replace(/'/g, "\\'")}',vendor=other` + (user ? `,user='${user}'` : '') + (pass ? `,pass='${pass}'` : '') + ':';
-    } else if (m.type === 'ftp') {
-      remote = `:ftp,host='${parsed.host}',port='${parsed.port}'` + (user ? `,user='${user}'` : '') + (pass ? `,pass='${pass}'` : '') + ':';
+      confLines.push(`url = ${parsed.url}`, 'vendor = other');
     } else {
-      remote = `:sftp,host='${parsed.host}',port='${parsed.port}'` + (user ? `,user='${user}'` : '') + (pass ? `,pass='${pass}'` : '') + ':';
+      confLines.push(`host = ${parsed.host}`, `port = ${parsed.port}`);
     }
+    if (m.user) confLines.push(`user = ${m.user.replace(/[\r\n]/g, '')}`);
+    if (obscured) confLines.push(`pass = ${obscured}`);
+    const confDir = path.join(os.tmpdir(), 'cppnext-rclone');
+    await fsp.mkdir(confDir, { recursive: true });
+    const confFile = path.join(confDir, section + '.conf');
+    try { await fsp.writeFile(confFile, confLines.join('\n') + '\n', { mode: 0o600 }); } catch { /* ignore */ }
 
-    const cacheDir = path.join(process.env.LOCALAPPDATA || process.env.TEMP || '.', 'CopyPartyNext', 'vfs');
-    fs.mkdirSync(cacheDir, { recursive: true });
-    const args = ['mount', remote, drive, '--vfs-cache-mode', 'writes', '--dir-cache-time', '10s', '--volname', m.name || 'CopyParty', '--cache-dir', cacheDir];
+    const cacheDir = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'CopyPartyNext', 'vfs');
+    await fsp.mkdir(cacheDir, { recursive: true });
+    const args = [
+      'mount', section + ':' + (m.type === 'webdav' ? '' : '/'), drive,
+      '--config', confFile,
+      '--vfs-cache-mode', 'writes',
+      '--vfs-cache-max-size', '2G',
+      '--dir-cache-time', '10s',
+      '--volname', String(m.name || 'CopyParty').replace(/[\r\n]/g, '').slice(0, 40),
+      '--cache-dir', cacheDir,
+    ];
     const child = spawn(exe, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let errText = '';
     child.stderr.on('data', (d) => { errText += d.toString(); if (errText.length > 4000) errText = errText.slice(-4000); });
+    child.on('error', (e) => {
+      this.procs.delete(m.id);
+      this.mounted.delete(m.id);
+      this.log(`mount ${m.name || m.id} spawn error: ${e.message}`);
+      this.onChange();
+    });
     child.on('exit', (code) => {
       if (this.procs.get(m.id) === child) {
         this.procs.delete(m.id);
         this.mounted.delete(m.id);
         this.log(`mount ${m.name || m.id} exited code=${code} ${errText.trim().split(/\r?\n/).slice(-1)[0] || ''}`);
+        this.onChange();
       }
+      setTimeout(() => fsp.rm(confFile, { force: true }).catch(() => {}), 2000);
     });
     this.procs.set(m.id, child);
 
-    // 等 2 秒看进程是否还活着、盘符是否出现
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 25; i++) {
       await new Promise((r) => setTimeout(r, 200));
       if (!this.procs.has(m.id)) {
         return { ok: false, message: errText.trim().split(/\r?\n/).filter(Boolean).slice(-1)[0] || 'rclone 启动失败' };
@@ -129,7 +173,8 @@ class MountManager {
       return { ok: false, message: errText.trim().split(/\r?\n/).filter(Boolean).slice(-1)[0] || '挂载超时' };
     }
     this.mounted.set(m.id, { drive, at: Date.now() });
-    return { ok: true, message: `${drive} 已挂载 ${m.target}` };
+    this.onChange();
+    return { ok: true, message: `${drive} 已挂载` };
   }
 
   async unmount(m) {
@@ -143,24 +188,28 @@ class MountManager {
     const drive = normalizeDrive(m.drive);
     if (drive) await this.run('net', ['use', drive, '/delete', '/y']);
     this.mounted.delete(id);
+    this.onChange();
     return { ok: true, message: '已卸载' };
   }
 
   async unmountAll() {
-    for (const id of [...this.procs.keys()]) {
-      const child = this.procs.get(id);
+    const jobs = [];
+    for (const child of this.procs.values()) {
       try { child.kill(); } catch { /* ignore */ }
-      this.procs.delete(id);
+      jobs.push(new Promise((r) => setTimeout(r, 300)));
     }
-    for (const [id, info] of [...this.mounted.entries()]) {
-      await this.run('net', ['use', info.drive, '/delete', '/y']);
-      this.mounted.delete(id);
+    this.procs.clear();
+    for (const [, info] of this.mounted) {
+      jobs.push(this.run('net', ['use', info.drive, '/delete', '/y']));
     }
+    this.mounted.clear();
+    await Promise.race([Promise.all(jobs), new Promise((r) => setTimeout(r, 5000))]);
+    this.onChange();
   }
 
   run(exe, args) {
     return new Promise((resolve) => {
-      execFile(exe, args, { windowsHide: true, timeout: 15000 }, (err, stdout, stderr) => {
+      execFile(exe, args, { windowsHide: true, timeout: 8000 }, (err, stdout, stderr) => {
         const text = ((stderr || '') + (stdout || '')).trim();
         resolve({ code: err ? (err.code || 1) : 0, err: text.split(/\r?\n/).filter(Boolean).slice(-1)[0] || (err ? err.message : '') });
       });

@@ -112,6 +112,16 @@ test/                  无界面协议自测脚本（harness / sftp / timing）
 - 稳定性：HTTP / FTP 大文件传输被强制中断（`curl --max-time 0.05`）不会导致进程退出。
 - 启动耗时 120 ms（含 60 ms 等待），停止 7 ms。
 
+## 安全默认
+
+- 新安装默认关闭匿名访问，并生成一个随机密码账号；共享默认只读、不启用 SMB。
+- 无账号且匿名关闭时，HTTP / WebDAV / FTP / SFTP 一律拒绝访问。
+- 所有协议对共享根目录做 realpath 校验，NTFS junction / 符号链接无法越出共享目录。
+- 每个共享的 HTTP / WebDAV / FTP / SFTP / SMB 协议开关独立生效。
+- 界面与 MCP 状态输出中的密码统一打码；配置先写临时文件再原子替换并保留 `.bak`。
+- 安装器防火墙规则仅对专用网络生效；SMB 共享默认只授予 everyone 只读，写入需配置 Windows 账号。
+- 从 1.x 迁移时会读取旧 `permissions` 字段，不会把只读共享升级为可写，并关闭匿名访问。
+
 ## 已知限制
 
 - SMB 需要管理员权限；匿名 SMB 策略（1.x 那套注册表 + secedit）未迁移。

@@ -14,5 +14,5 @@ c.on('ready', () => {
   });
 });
 c.on('error', (e) => console.log('CLIENT ERROR', e.message, e.level));
-c.connect({ host: '127.0.0.1', port: 4522, username: 'tester', password: 'secret123' });
+c.connect({ host: '127.0.0.1', port: 4522, username: 'tester', password: 'test-pass-123' });
 setTimeout(()=>{console.log('timeout');process.exit(1)}, 8000);

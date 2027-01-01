@@ -23,6 +23,7 @@ fs.mkdirSync(stageDir, { recursive: true });
 
 console.log('[2/6] 准备应用文件');
 cp(path.join(root, 'src'), path.join(stageDir, 'src'));
+if (fs.existsSync(path.join(root, 'LICENSE'))) cp(path.join(root, 'LICENSE'), path.join(stageDir, 'LICENSE'));
 if (fs.existsSync(path.join(root, 'vendor'))) cp(path.join(root, 'vendor'), path.join(stageDir, 'vendor'));
 fs.writeFileSync(
   path.join(stageDir, 'package.json'),
@@ -58,6 +59,13 @@ cp(electronDist, outDir);
 fs.renameSync(path.join(outDir, 'electron.exe'), path.join(outDir, 'CopyPartyPanel.exe'));
 rm(path.join(outDir, 'resources', 'default_app.asar'));
 cp(stageDir, path.join(outDir, 'resources', 'app'));
+// 精简 Electron 自带语言包（保留中文与英文）
+const localesDir = path.join(outDir, 'locales');
+if (fs.existsSync(localesDir)) {
+  for (const f of fs.readdirSync(localesDir)) {
+    if (!['zh-CN.pak', 'en-US.pak'].includes(f)) rm(path.join(localesDir, f));
+  }
+}
 
 console.log('[5/6] 写入图标与版本信息');
 if (fs.existsSync(rcedit)) {
