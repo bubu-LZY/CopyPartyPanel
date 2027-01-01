@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>CopyParty 面板</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">C</div>
+    <div>
+      <div class="title">CopyParty 面板</div>
+      <div class="sub" id="subtitle">文件共享管理中心</div>
+    </div>
+  </div>
+  <div class="top-actions">
+    <span class="pill" id="statusPill"><i></i><span>未启动</span></span>
+    <button class="btn primary" id="toggleBtn">启动服务</button>
+  </div>
+</header>
+
+<main class="layout">
+  <aside class="sidebar">
+    <div class="side-head">
+      <span>服务列表</span>
+      <div class="side-btns">
+        <button class="btn tiny" id="newBtn" title="新建连接">＋ 新建</button>
+        <button class="btn tiny" id="cloneBtn" title="克隆当前连接">克隆</button>
+      </div>
+    </div>
+    <div id="shareList" class="share-list"></div>
+    <button class="btn danger tiny full" id="deleteBtn">删除当前连接</button>
+
+    <div class="side-foot">
+      <button class="btn tiny full" id="openDataBtn">打开数据目录</button>
+    </div>
+  </aside>
+
+  <section class="content">
+    <div id="errorBar" class="error-bar hidden"></div>
+
+    <!-- 1) 连接配置 -->
+    <div class="card">
+      <div class="card-title">连接配置 <span class="hint">新增 / 克隆 / 编辑都在这一页完成</span></div>
+      <div class="grid2">
+        <label class="field">
+          <span>显示名称</span>
+          <input id="fName" type="text" placeholder="例如 CopyPartyShare">
+        </label>
+        <label class="field">
+          <span>共享文件夹</span>
+          <div class="row">
+            <input id="fFolder" type="text" placeholder="C:\\Users\\你\\CopyPartyShare">
+            <button class="btn" id="pickBtn">浏览…</button>
+          </div>
+        </label>
+      </div>
+
+      <div class="field">
+        <span>权限</span>
+        <div class="chips" id="permChips">
+          <label class="chip"><input type="checkbox" value="r"><span>读取 / 下载</span></label>
+          <label class="chip"><input type="checkbox" value="w"><span>上传 / 新建</span></label>
+          <label class="chip"><input type="checkbox" value="m"><span>移动 / 重命名</span></label>
+          <label class="chip"><input type="checkbox" value="d"><span>删除</span></label>
+        </div>
+      </div>
+
+      <div class="field">
+        <span>启用协议</span>
+        <div class="chips" id="protoChips">
+          <label class="chip"><input type="checkbox" data-p="http"><span>HTTP 网页</span></label>
+          <label class="chip"><input type="checkbox" data-p="webdav"><span>WebDAV</span></label>
+          <label class="chip"><input type="checkbox" data-p="ftp"><span>FTP</span></label>
+          <label class="chip"><input type="checkbox" data-p="sftp"><span>SFTP</span></label>
+          <label class="chip"><input type="checkbox" data-p="smb"><span>SMB（Windows 原生）</span></label>
+        </div>
+      </div>
+
+      <label class="field inline">
+        <input id="fAutoStart" type="checkbox">
+        <span>开机自动运行（程序启动 / 开机静默启动时自动开启这个连接）</span>
+      </label>
+
+      <div class="grid2" id="smbFields">
+        <label class="field">
+          <span>SMB 共享名</span>
+          <input id="fSmbName" type="text" placeholder="留空自动生成">
+        </label>
+        <label class="field inline">
+          <input id="fSmbAnon" type="checkbox">
+          <span>允许匿名 SMB</span>
+        </label>
+      </div>
+    </div>
+
+    <!-- 2) 网络与端口 -->
+    <div class="card">
+      <div class="card-title">网卡与端口 <span class="hint">自己勾选要监听的网卡，不勾选 = 全部网卡</span></div>
+      <div class="nic-list" id="nicList"></div>
+
+      <div class="grid3 ports">
+        <label class="field"><span>HTTP / WebDAV 端口</span><input id="pWeb" type="number" min="1" max="65535"></label>
+        <label class="field"><span>FTP 端口</span><input id="pFtp" type="number" min="1" max="65535"></label>
+        <label class="field"><span>SFTP 端口</span><input id="pSftp" type="number" min="1" max="65535"></label>
+      </div>
+    </div>
+
+    <!-- 3) 账号 -->
+    <div class="card">
+      <div class="card-title">访问账号</div>
+      <label class="field inline">
+        <input id="fAnon" type="checkbox">
+        <span>允许匿名访问（不填账号也能连）</span>
+      </label>
+      <div id="users" class="users"></div>
+      <button class="btn tiny" id="addUserBtn">＋ 添加账号</button>
+    </div>
+
+    <!-- 4) 状态与连接 -->
+    <div class="card">
+      <div class="card-title">连接地址</div>
+      <div id="endpoints" class="endpoints"></div>
+      <div id="qrBox" class="qr-box hidden">
+        <img id="qrImg" alt="二维码">
+        <div class="qr-text" id="qrText"></div>
+      </div>
+    </div>
+
+    <!-- 5) 开机启动与盘符挂载 -->
+    <div class="card">
+      <div class="card-title">开机启动与盘符挂载 <span class="hint">程序自启 + 把远程目录挂成本地盘符</span></div>
+      <label class="field inline">
+        <input id="fAutostart" type="checkbox">
+        <span>登录 Windows 后自动启动程序（静默到托盘，只运行勾选了「开机自动运行」的连接和挂载）</span>
+      </label>
+      <div class="mount-tools" id="mountTools"></div>
+      <div class="mounts" id="mounts"></div>
+      <button class="btn tiny" id="addMountBtn">＋ 新增挂载</button>
+    </div>
+
+    <!-- 6) 日志 -->
+    <div class="card">
+      <div class="card-title">运行日志</div>
+      <pre id="logs" class="logs"></pre>
+    </div>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

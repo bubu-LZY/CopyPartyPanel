@@ -1,19 +1,6 @@
-# Build outputs
-__pycache__/
-*.py[cod]
-*.pyc
-build/
-_lab/
+node_modules/
+dist/
+build/app/
+vendor/rclone/
+vendor/winfsp/
 *.log
-
-# Local runtime data
-data/
-ui_data/
-pack_data/
-.env
-
-# Editor / OS
-.vscode/
-.idea/
-.DS_Store
-Thumbs.db
