@@ -307,6 +307,7 @@ class Service {
     };
 
     // ---- HTTP + WebDAV ----
+    let httpUp = false;
     const needHttp = shares.some((s) => s.protocols.http || s.protocols.webdav);
     if (needHttp) {
       const targets = ips.length ? ips : ['0.0.0.0'];
@@ -317,7 +318,7 @@ class Service {
             errors.push(`HTTP ${ip}:${cfg.ports.web} 绑定失败：${e.code === 'EADDRINUSE' ? '端口被占用' : e.message}`);
             resolve();
           });
-          srv.listen(cfg.ports.web, ip, () => { this.servers.push(srv); resolve(); });
+          srv.listen(cfg.ports.web, ip, () => { httpUp = true; this.servers.push(srv); resolve(); });
         });
       }
     }
@@ -344,7 +345,7 @@ class Service {
     await new Promise((r) => setTimeout(r, 60));
     this.log(`started: web=${needHttp ? cfg.ports.web : '-'} ftp=${cfg.ports.ftp} sftp=${cfg.ports.sftp} ips=${ips.join(',') || 'all'}`);
     this.setState({
-      running: errors.length === 0,
+      running: httpUp || errors.length === 0,
       error: errors.join('；'),
       startedAt: Date.now(),
       endpoints: this.buildEndpoints(shares),
