@@ -1,0 +1,28 @@
+const fs=require('fs'),path=require('path'),os=require('os');
+const root=path.join(os.tmpdir(),'cppnext-mcp'); fs.rmSync(root,{recursive:true,force:true});
+fs.mkdirSync(path.join(root,'share'),{recursive:true}); fs.writeFileSync(path.join(root,'share','a.txt'),'x');
+process.env.CPP_DATA=root;
+fs.writeFileSync(path.join(root,'config.json'),JSON.stringify({bindIps:['127.0.0.1'],ports:{web:4823,ftp:4821,sftp:4822},anonymous:true,users:[],shares:[{id:'s1',name:'CopyPartyShare',folder:path.join(root,'share'),enabled:true,perms:'rwmd',autoStart:true,protocols:{http:true,webdav:true,ftp:true,sftp:true,smb:false}}]}));
+const {Service}=require('../src/manager');
+(async()=>{
+  const s=new Service({onChange:()=>{}});
+  await s.start();
+  const token=s.getStatus().mcp.token;
+  const url='http://127.0.0.1:4823/mcp';
+  const call=async(body,tk=token)=>{const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json',...(tk?{Authorization:'Bearer '+tk}:{})},body:JSON.stringify(body)});return {status:r.status,json:await r.json().catch(()=>null)};};
+  console.log('no token ->', (await call({jsonrpc:'2.0',id:1,method:'tools/list'},null)).status);
+  console.log('bad token ->', (await call({jsonrpc:'2.0',id:1,method:'tools/list'},'wrong')).status);
+  const init=await call({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'test',version:'1'}}});
+  console.log('initialize:', init.status, JSON.stringify(init.json.result.serverInfo));
+  const list=await call({jsonrpc:'2.0',id:2,method:'tools/list'});
+  console.log('tools:', list.json.result.tools.length, list.json.result.tools.map(t=>t.name).join(','));
+  const st=await call({jsonrpc:'2.0',id:3,method:'tools/call',params:{name:'get_status',arguments:{}}});
+  console.log('get_status ok:', !st.json.result.isError, st.json.result.content[0].text.slice(0,80).replace(/\n/g,' '));
+  const add=await call({jsonrpc:'2.0',id:4,method:'tools/call',params:{name:'add_connection',arguments:{folder:path.join(root,'share'),name:'via-mcp',permissions:['r']}}});
+  console.log('add_connection:', add.json.result.content[0].text.slice(0,120).replace(/\n/g,' '));
+  const notif=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})});
+  console.log('notification status:', notif.status);
+  const get=await fetch(url,{headers:{Authorization:'Bearer '+token}});
+  console.log('GET /mcp:', get.status, JSON.stringify(await get.json()));
+  await s.stop(); process.exit(0);
+})();

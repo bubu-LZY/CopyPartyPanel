@@ -10,6 +10,7 @@ const { createFtpServer } = require('./server/ftpd');
 const { createSftpServer } = require('./server/sftpd');
 const { utils } = require('ssh2');
 const { MountManager } = require('./mounts');
+const { createMcp, newToken } = require('./mcp');
 
 const APP_NAME = 'CopyPartyNext';
 
@@ -89,6 +90,8 @@ function normalizeConfig(raw) {
   const taken = new Set();
   const shares = Array.isArray(raw && raw.shares) && raw.shares.length ? raw.shares : base.shares;
   cfg.shares = shares.map((s) => normalizeShare(s, taken));
+  const rawMcp = (raw && raw.mcp) || {};
+  cfg.mcp = { enabled: rawMcp.enabled !== false, token: String(rawMcp.token || '') || newToken() };
   cfg.mounts = (Array.isArray(raw && raw.mounts) ? raw.mounts : [])
     .filter((m) => m && m.type && m.target)
     .slice(0, 16)
@@ -117,6 +120,7 @@ class Service {
     this.onChange = opts.onChange || (() => {});
     this.hostKey = null;
     this.mounts = new MountManager({ log: (m) => this.log(m) });
+    this.mcp = createMcp(this);
   }
 
   log(msg) {
@@ -255,6 +259,12 @@ class Service {
       dataDir: dataDir(),
       mounts: (this.cfg.mounts || []).map((m) => ({ ...m, mounted: this.mounts.isMounted(m.id) })),
       mountTools: { rclone: this.mounts.hasRclone(), winfsp: this.mounts.hasWinFsp() },
+      mcp: {
+        enabled: !!(cfg.mcp && cfg.mcp.enabled),
+        token: (cfg.mcp && cfg.mcp.token) || '',
+        endpoints: this.mcp.endpointList(),
+        clientConfig: this.mcp.clientConfig(),
+      },
     };
   }
 
@@ -289,7 +299,12 @@ class Service {
     }
     this.servedShares = shares;
     const servedCfg = { ...cfg, shares };
-    const ctx = { getConfig: () => servedCfg, checkAuth: (req) => this.checkAuth(req), log: (m) => this.log(m) };
+    const ctx = {
+      getConfig: () => servedCfg,
+      checkAuth: (req) => this.checkAuth(req),
+      log: (m) => this.log(m),
+      handleMcp: (req, res, pathname, body) => this.mcp.handleHttp(req, res, pathname, body),
+    };
 
     // ---- HTTP + WebDAV ----
     const needHttp = shares.some((s) => s.protocols.http || s.protocols.webdav);

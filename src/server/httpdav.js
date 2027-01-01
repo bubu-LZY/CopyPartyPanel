@@ -313,6 +313,12 @@ function createHttpServer(ctx) {
       return res.end();
     }
 
+    if (pathname === '/mcp' && ctx.handleMcp) {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      return ctx.handleMcp(req, res, pathname, Buffer.concat(chunks));
+    }
+
     if (!checkAuth(req)) {
       res.writeHead(401, {
         'WWW-Authenticate': 'Basic realm="CopyParty", charset="UTF-8"',

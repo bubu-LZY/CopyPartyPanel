@@ -13,6 +13,7 @@
 | 协议 | copyparty（HTTP/WebDAV/FTP/TFTP + 原生 SMB） | 自实现 HTTP/WebDAV（RFC 4918 + LOCK + DASL SEARCH）、自实现 FTP、ssh2 SFTP、Windows `net share` SMB |
 | 设置 | 「协议与端口 / 权限与安全 / 挂载管理 / MCP」分目录，配一个连接要来回切页 | 单页：连接配置、网卡与端口、访问账号、连接地址、开机与挂载、运行日志都在同一屏；新建 / 克隆 / 编辑共用一张表单 |
 | 开机自启 | 计划任务拉起托盘 | 安装时写入 HKCU Run（`--autostart`），静默启动到托盘；每个连接可单独勾选「开机自动运行」，启动时只拉起勾选了的连接与挂载 |
+| MCP | Streamable HTTP `/mcp`，16 个工具 | 进程内 MCP 服务，与 HTTP 同端口 `/mcp`，17 个工具（状态、网卡、连接增删改、启停、全局设置、日志、开机自启、挂载管理），Bearer 令牌鉴权，界面一键复制 MCP 配置 JSON |
 | 盘符挂载 | rclone + WinFsp（WebDAV/FTP/SFTP）、`net use`（SMB） | 同样支持：SMB 用 `net use`，WebDAV / FTP / SFTP 用内置 rclone v1.76.1 + WinFsp（安装包内置 WinFsp MSI，未装时界面可一键安装） |
 
 ## 运行
@@ -63,6 +64,24 @@ node build/package.js                         # → dist\CopyPartyPanel-win32-x6
 ### SMB（`src/manager.js` `syncSmb`）
 Windows 原生 `net share <名>=<目录> /grant:everyone,read|change /remark:CopyParty`，停止时 `net share <名> /delete /y`。需要管理员权限，失败会在界面提示。
 
+## MCP 用法
+
+界面「MCP 与远程」卡片里可开关 MCP、查看令牌、一键复制配置 JSON。客户端（Claude Desktop / Cursor / 其他 MCP 客户端）配置示例：
+
+```json
+{
+  "mcpServers": {
+    "copyparty-panel": {
+      "type": "http",
+      "url": "http://<面板IP>:3923/mcp",
+      "headers": { "Authorization": "Bearer <界面里的令牌>" }
+    }
+  }
+}
+```
+
+工具：`get_status` `get_network` `list_connections` `get_connection_info` `add_connection` `update_connection` `remove_connection` `set_connection_enabled` `set_service_enabled` `update_settings` `get_logs` `set_autostart` `list_mounts` `create_mount` `update_mount` `remove_mount` `set_mount_enabled`。
+
 ## 目录结构
 
 ```
@@ -75,6 +94,7 @@ src/
   server/ftpd.js       FTP 服务
   server/sftpd.js      SFTP 服务（ssh2）
   mounts.js            盘符挂载（rclone mount / net use / WinFsp 检测）
+  mcp.js               内置 MCP 服务（Streamable HTTP / JSON-RPC 2.0，17 个工具）
   renderer/            单页界面（原生 HTML/CSS/JS，无框架）
   assets/              图标
 vendor/rclone/rclone.exe     内置挂载内核（v1.76.1，MIT）
@@ -95,7 +115,7 @@ test/                  无界面协议自测脚本（harness / sftp / timing）
 ## 已知限制
 
 - SMB 需要管理员权限；匿名 SMB 策略（1.x 那套注册表 + secedit）未迁移。
-- 暂无 MCP 服务、自签 HTTPS。
+- 暂无自签 HTTPS（局域网/组网内直接用 HTTP；要给外网用请配正规证书）。
 - 挂载的「开机挂载」跟随程序启动（程序自启 → 自动挂载勾选项）；SMB 挂载需要本机凭据，WebDAV/FTP/SFTP 需要 WinFsp。
 - Windows 上 curl 自带的 libssh2（WinCNG 后端）与本机 SFTP 握手失败（最小算法组合也失败），属该 curl 构建限制；OpenSSH 与 ssh2 客户端正常。
 

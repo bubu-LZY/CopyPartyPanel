@@ -140,7 +140,22 @@
       <button class="btn tiny" id="addMountBtn">＋ 新增挂载</button>
     </div>
 
-    <!-- 6) 日志 -->
+    <!-- 6) MCP -->
+    <div class="card">
+      <div class="card-title">MCP 与远程 <span class="hint">让 AI 客户端 / 智能体通过 MCP 管理面板</span></div>
+      <label class="field inline">
+        <input id="fMcpEnabled" type="checkbox">
+        <span>启用 MCP 服务（与 HTTP 共用端口，路径 /mcp，需携带下方令牌）</span>
+      </label>
+      <div class="mcp-token-row">
+        <input id="fMcpToken" type="text" readonly>
+        <button class="btn tiny" id="copyTokenBtn">复制令牌</button>
+        <button class="btn tiny" id="copyMcpJsonBtn">复制 MCP 配置 JSON</button>
+      </div>
+      <div id="mcpEndpoints" class="mcp-eps"></div>
+    </div>
+
+    <!-- 7) 日志 -->
     <div class="card">
       <div class="card-title">运行日志</div>
       <pre id="logs" class="logs"></pre>

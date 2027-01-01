@@ -162,6 +162,17 @@ function renderMounts() {
   }
 }
 
+function renderMcp() {
+  const m = status.mcp || {};
+  $('fMcpEnabled').checked = !!m.enabled;
+  $('fMcpToken').value = m.token || '';
+  const box = $('mcpEndpoints');
+  box.innerHTML = '';
+  for (const url of m.endpoints || []) {
+    box.append(el('div', { class: 'mcp-ep' }, [el('span', { text: url }), el('button', { class: 'btn tiny', text: '复制', onclick: () => window.api.copy(url) })]));
+  }
+}
+
 function renderAutostart() {
   $('fAutostart').checked = !!status.autostart;
 }
@@ -226,6 +237,7 @@ function render() {
   renderPorts();
   renderMounts();
   renderAutostart();
+  renderMcp();
   renderStatus();
   renderEndpoints();
 }
@@ -343,6 +355,9 @@ $('fAutostart').addEventListener('change', async (e) => {
   status.autostart = res.autostart;
   $('fAutostart').checked = !!res.autostart;
 });
+$('fMcpEnabled').addEventListener('change', (e) => { cfg().mcp = { ...(cfg().mcp || {}), enabled: e.target.checked }; scheduleSave(); });
+$('copyTokenBtn').addEventListener('click', () => window.api.copy(status.mcp.token || ''));
+$('copyMcpJsonBtn').addEventListener('click', () => window.api.copy(JSON.stringify(status.mcp.clientConfig || {}, null, 2)));
 $('addMountBtn').addEventListener('click', () => {
   cfg().mounts = cfg().mounts || [];
   cfg().mounts.push({
