@@ -103,7 +103,7 @@ function renderMounts() {
   const tools = status.mountTools || {};
   const toolsEl = $('mountTools');
   toolsEl.innerHTML = '';
-  toolsEl.append(el('span', { text: `挂载组件：rclone ${tools.rclone ? '已内置' : '缺失'} · WinFsp ${tools.winfsp ? '已安装' : '未安装（WebDAV/FTP/SFTP 挂载需要）'}` }));
+  toolsEl.append(el('span', { text: `rclone ${tools.rclone ? '✓' : '✗'}  WinFsp ${tools.winfsp ? '✓' : '✗'}` }));
   if (!tools.winfsp) {
     toolsEl.append(
       el('button', {
@@ -122,7 +122,7 @@ function renderMounts() {
   }
   const mounts = cfg().mounts || [];
   if (!mounts.length) {
-    box.append(el('div', { class: 'empty', text: '暂无挂载（可把 WebDAV / FTP / SFTP / SMB 远程目录挂成本地盘符）' }));
+    box.append(el('div', { class: 'empty', text: '暂无挂载' }));
     return;
   }
   for (const m of mounts) {
@@ -135,7 +135,7 @@ function renderMounts() {
         sel.value = m.type;
         return sel;
       })(),
-      el('input', { type: 'text', placeholder: '地址，如 http://ip:3923/CopyPartyShare/', value: m.target, oninput: (e) => { m.target = e.target.value.trim(); scheduleSave(); } }),
+      el('input', { type: 'text', placeholder: '地址', value: m.target, oninput: (e) => { m.target = e.target.value.trim(); scheduleSave(); } }),
       el('input', { type: 'text', placeholder: '用户名', value: m.user || '', oninput: (e) => { m.user = e.target.value.trim(); scheduleSave(); } }),
       el('input', { type: 'text', placeholder: '密码', value: m.pass || '', oninput: (e) => { m.pass = e.target.value; scheduleSave(); } }),
       el('input', { type: 'text', placeholder: 'Z', value: m.drive || '', maxlength: '1', oninput: (e) => { m.drive = e.target.value.toUpperCase().replace(/[^A-Z]/g, ''); scheduleSave(); } }),
